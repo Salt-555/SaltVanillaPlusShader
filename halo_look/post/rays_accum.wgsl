@@ -37,34 +37,27 @@ fn post(input: PostInput) -> vec4<f32> {
     if god_rays <= 0.001 || frame.has_shadow == 0u || strength <= 0.001
         || abs(sun.y) <= 0.02
         || (sun.y < -0.02 && (moon.y <= 0.02 || moon_shafts <= 0.001)) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0, 0.0, 0.0, 400.0);
     }
-    // The march's per-cell angular bail, mirrored — pure ALU (ray dir + lobe,
-    // zero texture reads), so it costs nothing to recompute instead of
-    // accumulating black. Past the fan's reach the clamp box annihilates
-    // history in one frame anyway; skipping the reads here keeps most of the
-    // screen free when facing away from the light.
+    // The march's per-cell angular bail, mirrored via shared shaft_glow (common.wgsl).
     let rd = ray_dir(input.uv);
     let mu = dot(rd, light);
-    // The march's lobe, shared constants (common.wgsl): folded, cube form.
-    let lw = 0.32 / max(1.0 - LOBE_K * mu, 0.02);
-    let glow = (lw * lw * lw) * LOBE_C1 - LOBE_C0;
+    let glow = shaft_glow(mu);
     if glow * strength < 0.0008 {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0, 0.0, 0.0, 400.0);
     }
     let cur = textureLoad(god_halo, vec2<i32>(input.pixel), 0).rgb;
     let depth = input.depth;
     // Where this cell's air column ends: the hit surface, or a far proxy for
-    // sky. Direction-anchored sky content rides a fixed-direction point
-    // through rotation exactly, and one frame of translation is nothing
-    // against 400 blocks.
-    // Branch, not select: select evaluates BOTH operands, so every sky cell (the
-    // majority of a sun-facing frame) would pay view_position to throw it away.
+    // sky. Linear distance is packed into rays_hist.a so composite can run a
+    // depth-guided bilateral upsample without bleeding across foreground silhouettes.
     var here: vec3<f32>;
+    var lin_dist: f32 = 400.0;
     if depth == 0.0 {
         here = rd * 400.0;
     } else {
         here = view_position(input.uv, depth);
+        lin_dist = min(length(here), 400.0);
     }
     let clip = frame.previous_view_projection * vec4<f32>(here + frame.camera_motion, 1.0);
     let front = clip.w > 1.0e-3;
@@ -87,7 +80,7 @@ fn post(input: PostInput) -> vec4<f32> {
     // A passthrough cell (reset, pause, fast move, off-screen) is raw truth;
     // it must not pay six reads to learn that.
     if keep <= 0.0 {
-        return vec4<f32>(cur, 1.0);
+        return vec4<f32>(cur, lin_dist);
     }
     var hist = textureSampleLevel(rays_hist_previous, linear_sampler,
                                   clamp(prev_uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
@@ -129,5 +122,5 @@ fn post(input: PostInput) -> vec4<f32> {
     keep *= 1.0 - smoothstep(0.25, 0.6, dis);
     // 22% fresh per 60fps frame: 0.78^14 = 3% residue — ~thirteen frames to
     // 96% at any frame rate, by construction.
-    return vec4<f32>(mix(cur, hist, keep), 1.0);
+    return vec4<f32>(mix(cur, hist, keep), lin_dist);
 }

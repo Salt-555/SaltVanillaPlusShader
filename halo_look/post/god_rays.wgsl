@@ -48,17 +48,8 @@ fn post(input: PostInput) -> vec4<f32> {
     // never stretches with the aspect ratio.
     let dir = ray_dir(input.uv);
     let mu = dot(dir, light);
-    // k, the floor and the renorm ride the shared LOBE_* constants (common.wgsl) so the
-    // history's mirror of this gate can never drift, and arrive folded: a cube, not pow.
-    // The Schlick form never reaches zero: pointing straight away from the light
-    // it still pays ((1-k)/(1+k))^3 ≈ 0.0068. Times the night strength that floor
-    // sits right at the bail threshold, and a hard cut there would draw a ring of
-    // faint beam around the ANTI-light point (the beam is fully lit looking away
-    // from the caster, so the ring's inside is the hazy side). Subtract the floor
-    // and renormalize: the lobe closes clean and smooth, and the bail only ever
-    // fires where the term is already invisible.
-    let lw = 0.32 / max(1.0 - LOBE_K * mu, 0.02);
-    let glow = (lw * lw * lw) * LOBE_C1 - LOBE_C0;
+    // Shared phase function (common.wgsl): base Schlick lobe plus tight Mie corona.
+    let glow = shaft_glow(mu);
     // Pixels the light barely reaches forward cannot pay for a march: bail BEFORE
     // any depth or shadow traffic. Sun behind the camera lands here. But the bail
     // itself must not draw: a hard cut sits at a fixed angle from the light and
@@ -122,24 +113,59 @@ fn post(input: PostInput) -> vec4<f32> {
         // texel*(0.5+1.5*tan a), so this is conservative at mid angles and
         // under-biased past ~16 blocks, where edge texels run up to 4x coarser.
         let bias = light * (texel * 1.5);
-        // Per-pixel start offset seeded from the pass's own pixel grid — input.pixel
+        // Per-pixel start offset, seeded from the pass's own pixel grid: input.pixel
         // IS that grid, bijective at any pass size (the old uv*scale formula collapsed
-        // two cells onto one seed whenever the quarter was not integral) — hashed with
-        // the golden-ratio R2 pair: its
-        // coordinate ratio is irrational, so no integer stride can fold the
-        // seeds onto a screen lattice (the fixed 1920x1080 grid aliased into a
-        // visible hatch at this pass's real 960x540 size on a 4K window).
+        // two cells onto one seed whenever the quarter was not integral).
+        // IT MUST BE AN UNCORRELATED HASH, NOT A LOW-DISCREPANCY SEQUENCE. This line
+        // used to be fract(52.9829189 * fract(dot(pp, vec2(0.7548776662, 0.5698403028))))
+        // - the R2 pair - which is smooth and stratified, and that is exactly the
+        // failure: its level sets are straight parallel stripes, so the per-frame
+        // stride below advances every pixel's phase by the SAME amount and the pixels
+        // that cross the coverage threshold together form stripes. Measured spectral
+        // peak-to-mean of the seed field (1.0 = white noise): 3028 at 1280x720, 1982 at
+        // 960x540, ~5-cell pitch = 20 display px. Those stripes ARE the harmonic band
+        // strobe reported at 0.17.27; the march's own sampling had nothing to do with it.
+        // An integer avalanche hash measures 3.9 at the worst grid tested (3.8-3.9 at
+        // every one of eight sizes from 320x180 to 1280x720), mean 0.5005, and u32
+        // arithmetic is exactly specified, so it cannot change appearance per driver the
+        // way a sin()-based hash would. Rule for any sub-native pass: the jitter needs
+        // isotropy MEASURED as spectral concentration on the pass's REAL grid, because a
+        // sequence that looks white per-pixel can still be a grating over 5-pixel blocks.
         let pp = input.pixel;
-        let jitter = fract(52.9829189 * fract(dot(pp, vec2<f32>(0.7548776662, 0.5698403028))));
-        // Per-frame golden-ratio stride on top of the per-pixel seed: successive
-        // frames sample different sub-step positions, so what the history
-        // accumulates is a stratified set instead of one pattern repeated
-        // (Frostbite's temporal-upsampling offset). The index rides mod 1024:
-        // raw f32(frame_index) grows until its ulp swallows the sub-step
-        // fractions — distinct offsets collapse to a handful after hours of
-        // uptime and to ONE after days, silently un-dithering the staircase.
-        // A 1024-frame cycle is periodic but never degenerate.
-        let seed = jitter + f32(frame.frame_index % 1024u) * 0.6180339887;
+        var h = u32(pp.x) * 2654435769u ^ (u32(pp.y) * 2246822519u);
+        h = (h ^ (h >> 16u)) * 2246822507u;
+        h = (h ^ (h >> 13u)) * 3266489909u;
+        h = h ^ (h >> 16u);
+        // Top 24 bits, not the bottom: the low bits of a multiply chain carry a spatial
+        // ramp and measure 460-550, nearly as bad as the R2 field they replace.
+        let jitter = f32(h >> 8u) * 0.000000059604644775390625;   // == /2^24, exact
+        // Per-frame stride on top of the per-pixel seed: successive frames sample
+        // different sub-step positions, so what the history accumulates is a
+        // stratified set instead of one pattern repeated (Frostbite's temporal-
+        // upsampling offset). THE STRIDE MUST NOT REUSE THE PER-STEP IRRATIONAL.
+        // This line used to carry the same 0.6180339887 as the per-step offsets
+        // below, and sharing one irrational makes o(frame+1, step i) land exactly
+        // where o(frame, step i+1) stood: three of the four sub-step phases get
+        // reused each frame but retagged to the next slot, so the estimate does
+        // not decorrelate, it ALTERNATES (measured lag-1 autocorrelation of beam
+        // = -0.42; dominant spectral line at 2.62 frames = 23 Hz at 60 fps). The
+        // history's cross-box only opens where the raw field is steep, i.e. at
+        // shaft edges, so that alternation reached the picture as flashing banding
+        // hugging the shaft edges (owner report, 0.17.28).
+        // Measured frame-to-frame mean-square beam change, by stride: 1/13 =
+        // 0.0067, iid 0.0172, 1/4 0.0192, golden 0.0241 (the old value, worst of
+        // the unbiased options), 1/2 0.0265 (also biased, an exact every-other-
+        // frame flash). A fixed per-pixel offset would give 0 variance but prints
+        // -0.12 beam of bias into a 96%-weight history, so it is not the answer.
+        // 1/13 is chosen because its period matches the history's ~14-frame 96%
+        // convergence window: the fold still sees every phase, so it stays
+        // unbiased. Known cost: the pattern is deterministic, so a faint 13-frame
+        // pulse is possible where the window and the cycle align.
+        // The index still rides mod 1024: raw f32(frame_index) grows until its ulp
+        // swallows the sub-step fractions - distinct offsets collapse to a handful
+        // after hours of uptime and to ONE after days, silently un-dithering the
+        // staircase. 1024/13 is 78.8 cycles, periodic but never degenerate.
+        let seed = jitter + f32(frame.frame_index % 1024u) * 0.0769230769;
         let step_len = march / 4.0;
         // Soft depth test. A binary tap answers 0 or 1, and N of them make the
         // beam an N+1-level staircase. Load the stored depth and ramp the
@@ -165,10 +191,15 @@ fn post(input: PostInput) -> vec4<f32> {
         let vstep = dir * step_len;
         let q_dir = frame.shadow_view_proj * vec4<f32>(vstep, 0.0);
         let q_base = frame.shadow_view_proj * vec4<f32>(bias, 1.0);
+        // Light-axis depth shift of the center bias: scaled by (1/dw - 1) below so far
+        // steps where radial distortion widens texels up to 4x keep proportional bias.
+        let z_bias_delta = (frame.shadow_view_proj * vec4<f32>(bias, 0.0)).z;
         let kd = frame.shadow_distortion;
         let omk = 1.0 - kd;
         let daxis = max(abs(dir.x), abs(dir.z));
         let dims = vec2<i32>(textureDimensions(shadow_map));
+        let hi = dims - vec2<i32>(1, 1);
+        let far_target = select(0.30, 0.0, !over_sky);
         var lit_sum = 0.0;
         var w_sum = 0.0;
         // Extinction weighting (GPU Gems 3 ch.13 in-scatter): distant air
@@ -183,50 +214,39 @@ fn post(input: PostInput) -> vec4<f32> {
             // converges instead of flipping in lockstep along a contour.
             let s = fi + fract(seed + fi * 0.6180339887);
             let t = s * step_len;
-            let clip = q_dir * s + q_base;
-            // shadow_position + shadow_distort inline (SHADOW_HELPERS, stages.rs), with
-            // the vector divide one reciprocal-multiply and max(abs) on the scaled ray.
-            let dw = 1.0 / (length(clip.xy) * kd + omk);
-            let spx = clip.x * dw * 0.5 + 0.5;
-            let spy = 0.5 - clip.y * dw * 0.5;
-            let spz = min(clip.z, 1.0);
-            // 2x2 bilinear coverage. The compare tap filtered a 2x2 footprint with
-            // hardware PCF; one nearest texel put that lattice back at full
-            // contrast. Four loads, bilinear weights on the fractional position:
-            // the coverage field goes C0 across the map instead of an equal-weight
-            // box, so texel cells stop showing as steps.
-            let u = vec2<f32>(spx, spy) * vec2<f32>(dims) - vec2<f32>(0.5);
-            let b = vec2<i32>(floor(u));
-            let f = u - vec2<f32>(b);
-            let hi = dims - vec2<i32>(1, 1);
-            let d0 = textureLoad(shadow_map, clamp(b, vec2<i32>(0), hi), 0);
-            let d1 = textureLoad(shadow_map, clamp(b + vec2<i32>(1, 0), vec2<i32>(0), hi), 0);
-            let d2 = textureLoad(shadow_map, clamp(b + vec2<i32>(0, 1), vec2<i32>(0), hi), 0);
-            let d3 = textureLoad(shadow_map, clamp(b + vec2<i32>(1, 1), vec2<i32>(0), hi), 0);
-            let c0 = clamp((d0 - spz) * inv_ramp + 0.5, 0.0, 1.0);
-            let c1 = clamp((d1 - spz) * inv_ramp + 0.5, 0.0, 1.0);
-            let c2 = clamp((d2 - spz) * inv_ramp + 0.5, 0.0, 1.0);
-            let c3 = clamp((d3 - spz) * inv_ramp + 0.5, 0.0, 1.0);
-            let s2 = mix(mix(c0, c1, f.x), mix(c2, c3, f.x), f.y);
             // Past the map's edge there is no verdict; fade toward wrong-dark, the
             // same honesty law as the ground-fog verdict in composite.wgsl (never
-            // sun through mountains). The near-duplicate is forced: shared files
-            // compile into every stage, and the sky, vertex, weather and tonemap
-            // preludes carry no shadow bindings.
+            // sun through mountains). Evaluating past before the loads skips all four
+            // shadow_map fetches once past saturates at 1.0 (bit-identical).
             let d = t * daxis;           // == max(abs(p.x), abs(p.z)) for t >= 0
             let past = smoothstep(1.0, 1.35, d / max(frame.shadow_distance, 1.0));
-            // Past the map's square the verdict is unknown. The old 0.30 floor
-            // leaked there: steps beyond the square kept a third of the fan, so
-            // a sun-locked veil showed on walls, tunnels and cave interiors that
-            // fully cover the light. Surfaces fade to true shadow; the sky keeps
-            // the 0.30 aerial floor because there is no occluder to be honest
-            // about, and the fade still never draws an edge.
-            // w: this step's share of the in-scatter integral. The beam stays
-            // a MEAN (sum/weight-sum) so overall brightness does not drift
-            // with weather - the weighting grades WITHIN the beam; the amp's
-            // path factor and rain term carry the between-path response.
+            var cov = far_target;
+            if past < 1.0 {
+                let clip = q_dir * s + q_base;
+                // shadow_position + shadow_distort inline (SHADOW_HELPERS, stages.rs), with
+                // the vector divide one reciprocal-multiply and max(abs) on the scaled ray.
+                let inv_dw = length(clip.xy) * kd + omk;
+                let dw = 1.0 / inv_dw;
+                let spx = clip.x * dw * 0.5 + 0.5;
+                let spy = 0.5 - clip.y * dw * 0.5;
+                let spz = min(clip.z + max(inv_dw - 1.0, 0.0) * z_bias_delta, 1.0);
+                // 2x2 bilinear coverage: C0 across shadow texels, no box-cell steps.
+                let u = vec2<f32>(spx, spy) * vec2<f32>(dims) - vec2<f32>(0.5);
+                let b = vec2<i32>(floor(u));
+                let f = u - vec2<f32>(b);
+                let d0 = textureLoad(shadow_map, clamp(b, vec2<i32>(0), hi), 0);
+                let d1 = textureLoad(shadow_map, clamp(b + vec2<i32>(1, 0), vec2<i32>(0), hi), 0);
+                let d2 = textureLoad(shadow_map, clamp(b + vec2<i32>(0, 1), vec2<i32>(0), hi), 0);
+                let d3 = textureLoad(shadow_map, clamp(b + vec2<i32>(1, 1), vec2<i32>(0), hi), 0);
+                let c0 = clamp((d0 - spz) * inv_ramp + 0.5, 0.0, 1.0);
+                let c1 = clamp((d1 - spz) * inv_ramp + 0.5, 0.0, 1.0);
+                let c2 = clamp((d2 - spz) * inv_ramp + 0.5, 0.0, 1.0);
+                let c3 = clamp((d3 - spz) * inv_ramp + 0.5, 0.0, 1.0);
+                let s2 = mix(mix(c0, c1, f.x), mix(c2, c3, f.x), f.y);
+                cov = mix(s2, far_target, past);
+            }
             let wgt = exp(-dens * t);
-            lit_sum += mix(s2, select(0.30, 0.0, !over_sky), past) * wgt;
+            lit_sum += cov * wgt;
             w_sum += wgt;
         }
         beam = lit_sum / max(w_sum, 1.0e-4);

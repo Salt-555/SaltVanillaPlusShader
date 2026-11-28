@@ -51,7 +51,9 @@ const SIN55: f32 = 0.5226872563362122;
 // [[before_world]] wave clock: env = wave_clock[i], travel = wave_clock[7u+i], sway =
 // wave_clock[14u+i] (see pre/wave_clock.wgsl for the layout and the exact arithmetic).
 // q is the domain-warped world xz; ch/sh are cos/sin of the live wind heading, applied to
-// the whole fan at once. Returns vec4(slope.x, slope.y, 0, height proxy).
+// the whole fan at once. Returns vec4(slope.x, slope.y, curvature, height proxy).
+// Analytic 1D curvature per train (Dupuy & Poulin, I3D 2012) rides the existing sin/cos
+// in .z for physically grounded whitecaps at ~2 FMAs per train.
 // Shore coupling: adding the water's depth to the long trains' phase slides their crests
 // along the depth contours (equal depth = equal phase) — the cheap form of wave refraction:
 // real swell turns to run parallel to the shore and shortens as it shallows.
@@ -61,11 +63,13 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     // Aperiodic patches of calm and rough.
     let group = 0.70 + 0.30 * vnoise(q * 0.022 + vec2<f32>(frame.time * 0.010, -frame.time * 0.008));
     var acc = vec3<f32>(0.0);
+    var curv = 0.0;
     let ph0 = WF_K[0u] * (u * WF_CC[0u] + v * WF_CS[0u]) - wave_clock[7u + 0u] - wave_clock[14u + 0u] + WF_SHORE[0u] * shore_phase;
     let sn0 = sin(ph0);
     let cs0 = cos(ph0);
     let en0 = wave_clock[0u];
     let sl0 = -(sn0 + WF_STEEP[0u] * 2.0 * sn0 * cs0) * SLOPE_AMP * en0;
+    curv += WF_K[0u] * (cs0 + WF_STEEP[0u] * 2.0 * (cs0 * cs0 - sn0 * sn0)) * SLOPE_AMP * en0;
     acc += vec3<f32>((ch * WF_CC[0u] - sh * WF_CS[0u]) * sl0,
                      (sh * WF_CC[0u] + ch * WF_CS[0u]) * sl0,
                      sn0 * 0.09053497761487961 * en0);
@@ -74,6 +78,7 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs1 = cos(ph1);
     let en1 = wave_clock[1u];
     let sl1 = -(sn1 + WF_STEEP[1u] * 2.0 * sn1 * cs1) * SLOPE_AMP * en1;
+    curv += WF_K[1u] * (cs1 + WF_STEEP[1u] * 2.0 * (cs1 * cs1 - sn1 * sn1)) * SLOPE_AMP * en1;
     acc += vec3<f32>((ch * WF_CC[1u] - sh * WF_CS[1u]) * sl1,
                      (sh * WF_CC[1u] + ch * WF_CS[1u]) * sl1,
                      sn1 * 0.06874334067106247 * en1);
@@ -82,6 +87,7 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs2 = cos(ph2);
     let en2 = wave_clock[2u];
     let sl2 = -(sn2 + WF_STEEP[2u] * 2.0 * sn2 * cs2) * SLOPE_AMP * en2;
+    curv += WF_K[2u] * (cs2 + WF_STEEP[2u] * 2.0 * (cs2 * cs2 - sn2 * sn2)) * SLOPE_AMP * en2;
     acc += vec3<f32>((ch * WF_CC[2u] - sh * WF_CS[2u]) * sl2,
                      (sh * WF_CC[2u] + ch * WF_CS[2u]) * sl2,
                      sn2 * 0.052196916192770004 * en2);
@@ -90,6 +96,7 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs3 = cos(ph3);
     let en3 = wave_clock[3u];
     let sl3 = -(sn3 + WF_STEEP[3u] * 2.0 * sn3 * cs3) * SLOPE_AMP * en3;
+    curv += WF_K[3u] * (cs3 + WF_STEEP[3u] * 2.0 * (cs3 * cs3 - sn3 * sn3)) * SLOPE_AMP * en3;
     acc += vec3<f32>((ch * WF_CC[3u] - sh * WF_CS[3u]) * sl3,
                      (sh * WF_CC[3u] + ch * WF_CS[3u]) * sl3,
                      sn3 * 0.03963319584727287 * en3);
@@ -98,6 +105,7 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs4 = cos(ph4);
     let en4 = wave_clock[4u];
     let sl4 = -(sn4 + WF_STEEP[4u] * 2.0 * sn4 * cs4) * SLOPE_AMP * en4;
+    curv += WF_K[4u] * (cs4 + WF_STEEP[4u] * 2.0 * (cs4 * cs4 - sn4 * sn4)) * SLOPE_AMP * en4;
     acc += vec3<f32>((ch * WF_CC[4u] - sh * WF_CS[4u]) * sl4,
                      (sh * WF_CC[4u] + ch * WF_CS[4u]) * sl4,
                      sn4 * 0.030093543231487274 * en4);
@@ -106,6 +114,7 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs5 = cos(ph5);
     let en5 = wave_clock[5u];
     let sl5 = -(sn5 + WF_STEEP[5u] * 2.0 * sn5 * cs5) * SLOPE_AMP * en5;
+    curv += WF_K[5u] * (cs5 + WF_STEEP[5u] * 2.0 * (cs5 * cs5 - sn5 * sn5)) * SLOPE_AMP * en5;
     acc += vec3<f32>((ch * WF_CC[5u] - sh * WF_CS[5u]) * sl5,
                      (sh * WF_CC[5u] + ch * WF_CS[5u]) * sl5,
                      sn5 * 0.022850070148706436 * en5);
@@ -114,10 +123,11 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
     let cs6 = cos(ph6);
     let en6 = wave_clock[6u];
     let sl6 = -(sn6 + WF_STEEP[6u] * 2.0 * sn6 * cs6) * SLOPE_AMP * en6;
+    curv += WF_K[6u] * (cs6 + WF_STEEP[6u] * 2.0 * (cs6 * cs6 - sn6 * sn6)) * SLOPE_AMP * en6;
     acc += vec3<f32>((ch * WF_CC[6u] - sh * WF_CS[6u]) * sl6,
                      (sh * WF_CC[6u] + ch * WF_CS[6u]) * sl6,
                      sn6 * 0.0173500906676054 * en6);
-    return vec4<f32>(acc.x, acc.y, 0.0, acc.z) * group;
+    return vec4<f32>(acc.x, acc.y, curv, acc.z) * group;
 }
 
 // SPBR heights are geometry near the camera; the engine replaces the
@@ -155,10 +165,15 @@ fn material(input: MaterialInput) -> Surface {
 
         // depth first, because the waves need it: GPU Gems attenuates wave amplitude in the
         // shallows so waves lap up onto a shore instead of clipping through the bank
-        let floor_depth = textureLoad(opaque_depth, vec2<i32>(input.screen * frame.resolution), 0);
+        let odims = vec2<i32>(textureDimensions(opaque_depth));
+        let floor_depth = textureLoad(opaque_depth, clamp(vec2<i32>(input.screen * frame.resolution), vec2<i32>(0), odims - vec2<i32>(1)), 0);
         var path = 4.0;                               // no floor in reach: treat it as deep
+        var floor_pos = input.position;
+        var has_floor = false;
         if floor_depth != 0.0 {
-            path = clamp(length(world_at(input.screen, floor_depth) - input.position), 0.0, 24.0);
+            floor_pos = world_at(input.screen, floor_depth);
+            path = clamp(length(floor_pos - input.position), 0.0, 24.0);
+            has_floor = true;
         }
         let shallow = smoothstep(0.0, 1.2, path);
         // The swells' shore phase: crests ride equal depth, so they wrap the lakebed's
@@ -175,14 +190,26 @@ fn material(input: MaterialInput) -> Surface {
             // a multiply by 0 would leave them running.
             q = q + wave_warp(world.xz, frame.time, wave_bend);
         }
-        let heading = wind_heading(world.xz, frame.time);
-        let ch = cos(heading);
-        let sh = sin(heading);
         var field = vec4<f32>(0.0);
+        var ch = 1.0;
+        var sh = 0.0;
+        // The bearing is only consumed by the capillary rotation and the swell's
+        // directional shaping; with the waves slider at 0 and no detail layer
+        // left alive, nothing reads it (0.17.22 review).
+        // Chop depth weighting and the detail amplitude, computed up here because
+        // the bearing gate below needs to know whether the capillary layer lives.
+        let chop = mix(1.0, 0.30, smoothstep(1.5, 6.5, path));
+        let df_raw = detail * detail * detail * 1.15 * chop * min(water_waves, 1.0);
+        if water_waves > 0.0 || df_raw > 0.0 {
+            let heading = wind_heading(world.xz, frame.time);
+            ch = cos(heading);
+            sh = sin(heading);
+        }
         if water_waves > 0.0 {
             field = wave_field(q, shore_phase, ch, sh);
         }
         let slope = field.xy * water_waves * shallow;
+        let curv = field.z * water_waves * shallow;
         let crest_h = clamp(field.w * 3.0 * water_waves, 0.0, 1.0);
 
         // Capillary detail: two tileable ripple normal maps, rotated to the wind and
@@ -197,14 +224,15 @@ fn material(input: MaterialInput) -> Surface {
         // detail^3 for distance; and a shore weighting — wind chop is born against the
         // shallows and dies in the deep center, so `path` (the depth under the surface)
         // decides the energy: full in the first blocks, a third of it in open deep water.
-        let chop = mix(1.0, 0.30, smoothstep(1.5, 6.5, path));
-        let df_raw = detail * detail * detail * 1.15 * chop;
+        // (chop and df_raw now live above, where the bearing gate reads them; df_raw
+        // additionally rides min(water_waves, 1.0) since 0.17.22: the slider governs
+        // the whole moving surface, capillaries included — 0 is now a flat sea.)
         // The amplitude gate: below ~0.55% tilt the layer is sub-pixel by construction, so
         // ramp it to zero across this band and take the two un-mipped fetches, the patch-mix
         // noise and both rotations out with it. dfade -> 0 is the layer's own continuation at
         // this bound (never a neutral default), so nothing can re-appear as a ring; near and
         // mid water are untouched, bit for bit.
-        let dfade = df_raw * (1.0 - smoothstep(0.0030, 0.0055, df_raw));
+        let dfade = df_raw * smoothstep(0.0030, 0.0055, df_raw);
         var slope_n = slope;
         if dfade > 0.0 {
             // Bearing offsets from the live heading by angle addition: the two layer skews
@@ -354,26 +382,44 @@ fn material(input: MaterialInput) -> Surface {
         let g = luma(lm);
         let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9));
         let ndl = clamp(dot(nw, light_dir) * 0.5 + 0.5, 0.0, 1.0);
-        let body = (behind * absorb + vec3<f32>(0.02, 0.09, 0.12) * lm_w * (1.0 - absorb))
+        // Shallow bottom caustics: dual-offset ridged fetch of ripple_a/b projected onto
+        // the lakebed along the sun ray, gated by depth, sun elevation, skylight, and
+        // sun_spec. Applied before Beer-Lambert absorption so deep caustics shift blue-green.
+        var behind_lit = behind;
+        let sun_el = clamp(frame.sun_direction.y * 5.0, 0.0, 1.0);
+        if has_floor && path < 10.0 && sun_el > 0.0 && input.light.y > 0.0 && water_waves > 0.0 {
+            let fw = floor_pos + frame.camera_position;
+            let proj = fw.xz - frame.sun_direction.xz * (path / max(frame.sun_direction.y, 0.25)) * 0.25;
+            let c1 = textureSampleLevel(ripple_a, ripple_a_sampler,
+                                        proj * 0.14 + vec2<f32>(wave_clock[25u], wave_clock[26u]), 0.0).xy * 2.0 - 1.0;
+            let c2 = textureSampleLevel(ripple_b, ripple_b_sampler,
+                                        proj * 0.19 - vec2<f32>(wave_clock[27u], wave_clock[28u]), 0.0).xy * 2.0 - 1.0;
+            let ridge1 = 1.0 - abs(c1.x + c1.y) * 0.7;
+            let ridge2 = 1.0 - abs(c2.x - c2.y) * 0.7;
+            let r12 = clamp(ridge1 * ridge2, 0.0, 1.0);
+            let r2 = r12 * r12;
+            let caust = r2 * r2;
+            let cfade = smoothstep(0.05, 0.6, path) * (1.0 - smoothstep(4.5, 10.0, path));
+            behind_lit *= 1.0 + caust * cfade * sun_el * input.light.y * sun_spec * min(water_waves, 1.2) * 0.85;
+        }
+        let body = (behind_lit * absorb + vec3<f32>(0.02, 0.09, 0.12) * lm_w * (1.0 - absorb))
                  * (0.92 + 0.08 * ndl);
 
-        // foam from crest steepness and shore depth under one slow mask: no product of plane
-        // waves (a checkerboard) and no fract(sin(x)*43758) hash, which re-rolls at world scale
+        // Foam from analytic wave curvature (Dupuy & Poulin, I3D 2012) and shore swash,
+        // broken up with a thresholded tap of ripple_a for animated lace edges.
         let shore = 1.0 - exp(-path * 3.0);
-        let slen = length(slope);
-        let crest = clamp(slen * 4.0 - 0.45, 0.0, 1.0);
+        let crest = clamp(curv * 4.5 - 0.25, 0.0, 1.0);
         var foam = 0.0;
         if water_foam > 0.0 {
-        // the swash line breathes: one slow, per-patch phase drives where the foam edge
-        // sits and how bright it runs, so the waterline advances up the beach and drains
-        // back down it, which is what a breaking wave actually looks like from far away
             let run = sin(frame.time * 0.75 + vnoise(world.xz * 0.05 + vec2<f32>(7.31, 2.17)) * 6.2831);
             let swash = 0.5 + 0.5 * run;
             let foam_edge = 0.30 + 0.16 * run;
-            // aperiodic patches: a single plane wave here would be 32-block parallel bands of foam
-            let mask = smoothstep(0.35, 0.78, vnoise(world.xz * 0.09 + vec2<f32>(frame.time * 0.03, -frame.time * 0.02)));
+            let foam_tex = textureSampleLevel(ripple_a, ripple_a_sampler,
+                                              q * 0.18 + vec2<f32>(wave_clock[25u] * 0.5, -wave_clock[26u] * 0.5), 0.0).r;
+            let lace = smoothstep(0.32, 0.68, foam_tex);
+            let mask = smoothstep(0.35, 0.78, vnoise(world.xz * 0.09 + vec2<f32>(frame.time * 0.03, -frame.time * 0.02))) * (0.45 + 0.55 * lace);
             foam = clamp((1.0 - smoothstep(foam_edge - 0.10, foam_edge + 0.34, path))
-                             * (0.55 + 0.45 * swash)
+                             * (0.55 + 0.45 * swash) * (0.55 + 0.45 * lace)
                          + crest * mask * 1.2
                          + crest * (1.0 - smoothstep(0.0, 3.5, path)) * 0.8 * swash,
                          0.0, 1.0)
@@ -429,27 +475,34 @@ fn material(input: MaterialInput) -> Surface {
             // become a broad face-painting wash on the water.
             if specular > 0.0 && light_dir.y > 0.0 {
                 let gd = max(dist, 2.0);
-                let s = clamp(1.0 - sqrt(gd / 450.0), 0.62, 0.90);
+                // Fold attenuated fine-ripple slope variance into glint roughness as dfade
+                // drops with distance, so distant choppy water keeps a physically broad sheen.
+                let sigma2 = (1.0 - clamp(dfade, 0.0, 1.0)) * 0.14 * min(water_waves, 1.5);
+                let s = clamp(1.0 - sqrt(gd / 450.0) - sigma2, 0.55, 0.90);
                 let gain = 0.5 / (1.0 + gd * 0.012);
                 let glint = shine(nw, light_dir, view, s) * input.light.y * specular * gain * sun_spec;
                 color += vec3<f32>(glint) * mix(vec3<f32>(1.0), frame.sky_color * 2.0, 0.3);
 
-                // Sparkle: discrete facets here and there catch full sun and go white for a
-                // beat. Cells are world-fixed and re-rolled fifteen times a second (facet
-                // geometry genuinely turns over about that fast), and only crest-top cells
-                // qualify, so the path leads the chop instead of snowing on top of it.
-                if sparkle > 0.0 {
-                    let sc = floor(world.xz * 6.0);
-                    let hf = unit(h21(u32(i32(sc.x)) ^ 0x45D9u,
-                                      (u32(i32(sc.y)) * 2u + 7u) ^ (u32(frame.time * 15.0) * 2246822519u)));
-                    let facet = smoothstep(0.984, 1.0, hf);
-                    let oncrest = clamp(slen * 4.5 - 0.35, 0.0, 1.0);
-                    if facet > 0.0 && oncrest > 0.0 {
-                        // smoothstep clamps to an exact zero below its edge: ~98% of cells are
-                        // facet-killed, most of the rest crest-killed; only survivors pay a shine.
-                        let hit = shine(nw, light_dir, view, 0.985);
+                // Continuous physical microfacet glitter (Chermain et al. PG 2020): per-cell
+                // phase and period so crest facets breathe smoothly instead of strobing at 15 Hz.
+                let ec_w = input.screen - vec2<f32>(0.5);
+                let fovea_w = 1.0 - smoothstep(0.11, 0.36, dot(ec_w, ec_w));
+                if sparkle > 0.0 && fovea_w > 0.01 {
+                    let sc = floor(world.xz * 5.0);
+                    let h0 = h21(u32(i32(sc.x)) ^ 0x45D9u, u32(i32(sc.y)) * 2u + 7u);
+                    let h1 = h21(h0, 0x9E37u);
+                    let phase = unit(h0) * 6.2831853;
+                    let rate = 1.8 + unit(h1) * 2.6;
+                    let pulse = max(sin(frame.time * rate + phase), 0.0);
+                    let p2 = pulse * pulse;
+                    let life = p2 * p2 * p2;
+                    let sparse = smoothstep(0.82, 1.0, unit(h21(h1, 0x3C6Eu)));
+                    let oncrest = clamp(curv * 4.0 - 0.15, 0.0, 1.0);
+                    let facet = life * sparse * fovea_w;
+                    if facet > 0.002 && oncrest > 0.0 {
+                        let hit = shine(nw, light_dir, view, 0.96);
                         color += vec3<f32>(1.0, 0.96, 0.88) * facet * oncrest * hit
-                               * input.light.y * specular * gain * 7.0 * sparkle * sun_spec;
+                               * input.light.y * specular * gain * 2.2 * sparkle * sun_spec;
                     }
                 }
             }
@@ -477,67 +530,121 @@ fn material(input: MaterialInput) -> Surface {
     var emission_map = 0.0;
     var sss = 0.0;
     var porosity = 0.0;
+    var pbr_ao = 1.0;
+    var pom_shadow = 1.0;
+    var h_hit = 1.0;
+    var albedo_rgb = input.albedo.rgb;
+    let cov = smoothstep(0.5, 0.9, input.albedo.a);
     if pbr {
+        // Hybrid Steep Parallax Occlusion Mapping (POM) + [displacement] handoff:
+        // scales depth by (1 - input.displaced) so 3D geometry owns close-up depth when
+        // enabled and POM seamlessly extends relief to 28 blocks (or runs 0..28 blocks
+        // when surface_geometry is off). Skips cutout foliage, water, and flat top-height
+        // texels (nm0.a >= 0.996), keeping flat terrain near-free.
+        var uv_p = input.uv;
+        let lod = block_texture_lod();
+        let t_vec = normalize(input.tangent.xyz);
+        let b_vec = cross(n_geo, t_vec) * input.tangent.w;
+        var nmap = block_normal_map_level(uv_p, lod);
+        let dist_t = length(input.position);
+        let relief_fade = 1.0 - smoothstep(20.0, 30.0, dist_t);
+        let solid_relief = !input.translucent && input.fluid == 0u && cov > 0.9
+                           && input.material != 1u && input.material != 2u && input.material != 3u;
+        let pom_strength = clamp(pbr_relief * 0.85, 0.0, 0.12);
+        let pom_depth = pom_strength * (1.0 - input.displaced) * relief_fade;
+        h_hit = nmap.a;
+        if solid_relief && pom_depth > 0.002 && nmap.a < 0.996 {
+            let ndv_p = max(dot(n_geo, view), 0.18);
+            // Ray enters surface along -view; project onto (T, B) in sprite UV space.
+            let max_duv = vec2<f32>(-dot(view, t_vec), -dot(view, b_vec)) * (pom_depth / ndv_p);
+            // Adaptive layer count: 7..14 close up (by view angle), tapering smoothly
+            // toward 4 layers at 20..30 blocks and in the outer peripheral screen corners.
+            let ec_p = input.screen - vec2<f32>(0.5);
+            let fovea_p = 1.0 - smoothstep(0.11, 0.38, dot(ec_p, ec_p));
+            let max_steps = mix(14.0, 7.0, clamp(ndv_p, 0.0, 1.0));
+            let n_steps = i32(mix(4.0, max_steps, relief_fade * (0.35 + 0.65 * fovea_p)));
+            let step_h = 1.0 / f32(n_steps);
+            let step_uv = max_duv * step_h;
+            var cur_h = 1.0;
+            var cur_uv = uv_p;
+            var prev_uv = uv_p;
+            var prev_h = 1.0;
+            var prev_map_h = nmap.a;
+            var cur_map_h = nmap.a;
+            for (var s = 0; s < n_steps; s = s + 1) {
+                if cur_h <= cur_map_h {
+                    break;
+                }
+                prev_uv = cur_uv;
+                prev_h = cur_h;
+                prev_map_h = cur_map_h;
+                cur_uv = cur_uv + step_uv;
+                cur_h = cur_h - step_h;
+                cur_map_h = block_normal_map_level(fract(cur_uv), lod).a;
+            }
+            // Analytic linear intersection (Tatarchuk POM): replaces 3 binary-search
+            // texture fetches with 4 ALU ops and smooth sub-texel slopes.
+            let after_d = cur_map_h - cur_h;
+            let before_d = prev_h - prev_map_h;
+            let weight = clamp(after_d / max(after_d + before_d, 1e-4), 0.0, 1.0);
+            uv_p = fract(mix(cur_uv, prev_uv, weight));
+            let shifted = block_texture_level(uv_p, lod);
+            // Reject shifts that land on transparent margins of non-foliage cutout
+            // blocks (bars, chains, trapdoors) so junk RGB behind cutouts never bleeds.
+            if shifted.a > 0.5 {
+                albedo_rgb = shifted.rgb;
+                nmap = block_normal_map_level(uv_p, lod);
+                h_hit = nmap.a;
+            } else {
+                uv_p = input.uv;
+            }
+        }
+
+        // Tangent-space height self-shadowing: 3 exponentially spaced taps toward the
+        // sun against the height field (near-seam, mid-ledge, neighboring brick).
+        let ss_depth = pom_strength * relief_fade;
+        let ndl_geo_ss = dot(n_geo, light_dir);
+        if solid_relief && ss_depth > 0.002 && h_hit < 0.992
+            && input.light.y > 0.02 && light_dir.y > 0.04 && ndl_geo_ss > 0.05 {
+            let l_duv = vec2<f32>(dot(light_dir, t_vec), dot(light_dir, b_vec))
+                      * (ss_depth / max(ndl_geo_ss, 0.22));
+            let rise = 1.0 - h_hit;
+            let sh1 = block_normal_map_level(fract(uv_p + l_duv * (rise * 0.18)), lod).a;
+            let sh2 = block_normal_map_level(fract(uv_p + l_duv * (rise * 0.48)), lod).a;
+            let sh3 = block_normal_map_level(fract(uv_p + l_duv * (rise * 0.88)), lod).a;
+            var occ = max(0.0, (sh1 - (h_hit + rise * 0.18)) * 12.5);
+            occ = max(occ, (sh2 - (h_hit + rise * 0.48)) * 5.95);
+            occ = max(occ, (sh3 - (h_hit + rise * 0.88)) * 3.25);
+            let ss_gate = smoothstep(0.05, 0.25, ndl_geo_ss) * clamp(light_dir.y * 8.0, 0.0, 1.0) * input.light.y;
+            pom_shadow = mix(1.0, 1.0 - clamp(occ, 0.0, 1.0) * 0.62, ss_gate);
+        }
+
+        // LabPBR baked crevice AO (blue channel of _n, default 1.0 when absent).
+        pbr_ao = mix(1.0, clamp(nmap.b, 0.0, 1.0), cov * 0.85);
+
         // all reads inside the branch: with no LabPBR pack installed they cost nothing
-        let spec_map = block_specular_map(input.uv);
+        let spec_map = block_specular_map_level(uv_p, lod);
         smoothness = spec_map.r;
         // LabPBR's alpha is emission EXCEPT that exactly 255/255 means
         // "ignored" — the format's own footgun: any plain opaque map reads
         // as full emission if the rule isn't applied. The engine passes the
         // maps through raw (the generated sampler is a passthrough; "1 none"
         // is convention, not runtime), so the decode is the pack's job:
-        // up to 254/255 scales linearly, 255 is none. SPBR ships alpha 255
-        // on every non-emissive block; unruled, every face added half its
-        // albedo at all hours and nothing stayed dark (owner: "the dark
-        // areas are no longer dark at all").
+        // up to 254/255 scales linearly, 255 is none.
         emission_map = select(spec_map.a, 0.0, spec_map.a > 0.998);
         // LabPBR green is the reflectance: F0 up to 229/255 for dielectrics,
-        // 230-254 the preset metals, 255 the albedo-as-F0 metal. Every
-        // highlight must ride it. Reading only red gave every sunlit face a
-        // half-strength broad lobe regardless of what the material is — the
-        // tonemap clipped that to pale (owner: "everything gettin hit by the
-        // sun is mad washed out"). SPBR ships stone/dirt/wood at F0 0, so
-        // those faces now add nothing. Metal bands per the format: 230-254
-        // are preset metals — one shared strength, albedo as the F0 COLOR —
-        // and 255 says the albedo IS the F0 per channel. Metals pay for
-        // their reflectance out of their diffuse (metal_damp): a metal's
-        // color belongs in its reflection, not its matte shading. The
-        // per-metal N/K tables are still not modeled.
+        // 230-254 the preset metals, 255 the albedo-as-F0 metal.
         let g = spec_map.g;
         f0 = vec3<f32>(g);
-        if (g > 0.9) { f0 = input.albedo.rgb * 0.9; }
-        if (g > 0.999) { f0 = input.albedo.rgb; }
-        // Damp is a SCALAR on the F0's luma with a floor (review,
-        // measured on SPBR: (1-F0) per channel left gold and copper
-        // matte shading tinted with their own COMPLEMENT - cyan
-        // residue - and iron at 0.137 reads black in a forward pass
-        // with no env reflection to pay back the traded energy).
-        // One law for both metal bands; band starts at 230, not 229.
+        // 230-254 carry their reflectance IN g (0.902..0.999): scale albedo by
+        // g itself, not a collapsed 0.9 — the constant mis-scaled the band by
+        // up to 11% and stepped hard into the 255 class (0.17.22 review).
+        if (g > 0.9) { f0 = albedo_rgb * max(g, 0.9); }
+        if (g > 0.999) { f0 = albedo_rgb; }
         metal_damp = mix(vec3<f32>(1.0),
                          vec3<f32>(max(1.0 - max3(f0), 0.25)),
                          step(229.5 / 255.0, g));
-        // THE EMISSION GATE (owner: "the grass still has lime green bright
-        // edges as if lit up even in midnight"): a cutout sprite's _s alpha
-        // is 255 on the blade / 0 behind it, neither is emission, and linear
-        // filtering blends them to a mid alpha along every seam that the
-        // alpha rule then reads as real, blade-tinted glow — with no sun
-        // gate, so it blazes at midnight. A coverage gate on the color's own
-        // alpha CANNOT catch it: a blade texel is fully opaque (alpha 1); the
-        // map bled via filtering while the color did not. The discriminator
-        // is the block's own light level: a pack's per-texel emission is
-        // detail on a block that ALREADY emits (a torch 0.93, glowstone/magma/
-        // lantern 1), never a way to make grass or stone glow. Scaling map
-        // emission by input.emission zeroes it on every non-emissive block —
-        // grass, leaves, flowers, saplings — regardless of how their maps
-        // filtered, and keeps every real emitter's glow in full.
         emission_map *= input.emission;
-        // THE COVERAGE LAW: map arrays filter and mipmap on their own and
-        // the pack stores junk behind transparent texels (SPBR: 138 cutout
-        // sprites), which mips average into distance and edge taps drink, so
-        // the highlight strength and the normal ease toward flat with the
-        // coverage the color sprite actually paints (owner: "all of the grass
-        // has a highlight"). Opaque faces are coverage 1: untouched.
-        let cov = smoothstep(0.5, 0.9, input.albedo.a);
         f0 *= cov;
         // THE BLUE BAND, split by value like the format says: 0-64 is
         // porosity (how thirsty the material is), 65-255 is subsurface
@@ -545,12 +652,21 @@ fn material(input: MaterialInput) -> Surface {
         // junk behind cutout texels is full-range in every channel.
         sss = min(clamp((spec_map.b - 65.0 / 255.0) * (255.0 / 190.0), 0.0, 1.0), 0.6) * cov;
         porosity = select(spec_map.b * (255.0 / 64.0), 0.0, spec_map.b > 64.0 / 255.0) * cov;
-        n = normalize(mix(n_geo, mapped_normal(n_geo, input.tangent, block_normal_map(input.uv)), cov));
+        n = normalize(mix(n_geo, mapped_normal(n_geo, input.tangent, nmap), cov));
     }
 
-    // vanilla's lit colour, in linear light
-    let base = input.albedo.rgb * input.shaded_tint.rgb;
-    var color = base * input.lightmap * metal_damp;
+    // vanilla's lit colour, in linear light, modulated by LabPBR crevice AO,
+    // POM height self-shadowing, and directional normal-map diffuse tilt.
+    let base = albedo_rgb * input.shaded_tint.rgb;
+    var bump_diffuse = 1.0;
+    if pbr && light_dir.y > 0.02 && input.light.y > 0.02 {
+        let ndl_geo = max(dot(n_geo, light_dir), 0.0);
+        let ndl_map = max(dot(n, light_dir), 0.0);
+        let bump_ratio = clamp((ndl_map + 0.18) / (ndl_geo + 0.18), 0.45, 1.38);
+        let sun_w = clamp(light_dir.y * 8.0, 0.0, 1.0) * input.light.y * cov;
+        bump_diffuse = mix(1.0, bump_ratio, sun_w * 0.72);
+    }
+    var color = base * input.lightmap * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
 
     // coloured block light: shift the hue of the block-lit part, keep its brightness
     // the light grid is a trilinear 3D sample, eight fetches: skip it where no block
@@ -590,13 +706,63 @@ fn material(input: MaterialInput) -> Surface {
     // smoothness the sun lobe is cut from.
     let wet = clamp(frame.wetness * porosity, 0.0, 1.0)
             // wetness is ONE global weather scalar with no position
-            // (review): gate it to actual rain (not snow) falling on
-            // surfaces that can see the sky, or caves and covered
-            // floors darken in a storm.
-            * step(0.1, input.light.y) * select(0.0, 1.0, frame.precipitation == 1u);
+            // (review): exclude snow (2u) while allowing rain (1u) and dry-down (0u)
+            // so surfaces dry smoothly with frame.wetness after rain ends.
+            * step(0.1, input.light.y) * select(0.0, 1.0, frame.precipitation != 2u);
     if wet > 0.0 {
         color *= mix(vec3<f32>(1.0), vec3<f32>(0.62), wet);
         smoothness = min(smoothness + (1.0 - smoothness) * wet, 1.0);
+    }
+
+    // Rain puddles on outdoor upward-facing terrain: world-anchored noise biased into
+    // recessed height crevices (1 - h_hit), flattening normals to mirror water with
+    // subtle expanding raindrop ripples. Excludes snow (2u) while drying smoothly with
+    // frame.wetness after rain stops; zero cost in dry weather.
+    if frame.wetness > 0.0 && frame.precipitation != 2u && n_geo.y > 0.9
+        && input.light.y > 0.85 && !input.translucent && input.fluid == 0u
+        && cov > 0.9 && input.material != 1u && input.material != 2u && input.material != 3u {
+        let pw = input.position + frame.camera_position;
+        let pn = vnoise(pw.xz * 0.14) * 0.65
+               + vnoise(pw.xz * 0.42 + vec2<f32>(11.3, 4.7)) * 0.35;
+        let puddle_bias = (1.0 - h_hit) * 0.25;
+        let puddle = smoothstep(0.56 - frame.wetness * 0.16, 0.72 - frame.wetness * 0.12,
+                                pn + puddle_bias)
+                   * frame.wetness * smoothstep(0.85, 0.96, input.light.y);
+        if puddle > 0.002 {
+            var pn_n = n_geo;
+            let pdist = length(input.position);
+            if frame.rain > 0.05 && pdist < 18.0 {
+                // One cheap per-cell expanding raindrop ring inside the puddle surface.
+                let cell = floor(pw.xz * 1.5);
+                let lf = fract(pw.xz * 1.5) - vec2<f32>(0.5);
+                let rh = h21(u32(i32(cell.x)) ^ 0x27D4u, u32(i32(cell.y)) * 3u + 19u);
+                let cyc = fract(frame.time * 1.15 + unit(rh));
+                let ctr_off = (vec2<f32>(unit(h21(rh, 1u)), unit(h21(rh, 2u))) - vec2<f32>(0.5)) * 0.45;
+                let dp = lf - ctr_off;
+                let rad = length(dp);
+                let ring = sin((rad - cyc * 0.42) * 34.0)
+                         * exp(-abs(rad - cyc * 0.42) * 18.0)
+                         * (1.0 - cyc) * (1.0 - smoothstep(10.0, 18.0, pdist));
+                let dir2 = dp / max(rad, 1e-3);
+                pn_n = normalize(vec3<f32>(dir2.x * ring * 0.14, 1.0, dir2.y * ring * 0.14));
+            }
+            n = normalize(mix(n, pn_n, puddle));
+            color *= 1.0 - puddle * 0.28;
+            smoothness = mix(smoothness, 0.94, puddle);
+            f0 = mix(f0, vec3<f32>(0.04), puddle);
+        }
+    }
+
+    // Sky-hemisphere environment reflection on smooth/wet/metallic surfaces: zero texture
+    // reads, returns real reflected sky energy to metals and rain-wet stone under open sky.
+    if smoothness > 0.02 && max3(f0) > 0.0 && input.light.y > 0.0 {
+        let r_env = reflect(-view, n);
+        let ndv_e = max(dot(n, view), 0.0);
+        let graze_e = min(f0 * 3.0, vec3<f32>(1.0));
+        let m_e = 1.0 - ndv_e;
+        let m_e2 = m_e * m_e;
+        let f_env = f0 + graze_e * (m_e2 * m_e2 * m_e);
+        color += sky_gradient(r_env) * f_env * (smoothness * smoothness * input.light.y * 0.35);
     }
 
     // the sun's or moon's highlight where the sky reaches the surface
@@ -610,8 +776,26 @@ fn material(input: MaterialInput) -> Surface {
         // the skipped face's continuation is exactly what an F0 of 0 added,
         // so no boundary can render.
         if smoothness > 0.02 && max3(f0) > 0.0 {
+            var spec_lit = 1.0;
+            if shadows && frame.has_shadow == 1u {
+                let ground_s = max(abs(input.position.x), abs(input.position.z));
+                let sfade = 1.0 - smoothstep(frame.shadow_distance * 0.75, frame.shadow_distance, ground_s);
+                let ramp_s = clamp(light_dir.y * 20.0, 0.0, 1.0);
+                if sfade > 0.001 && ramp_s > 0.001 {
+                    let cos_s = clamp(dot(n_geo, light_dir), 0.0, 1.0);
+                    let sin_s = sqrt(max(1.0 - cos_s * cos_s, 0.0));
+                    let tan_s = min(sin_s / max(cos_s, 1e-3), 2.0);
+                    let texel_s = max(frame.shadow_center_texel, 0.01);
+                    let sp_s = shadow_position(input.position
+                        + n_geo * (texel_s * (0.5 + 1.5 * sin_s))
+                        + light_dir * (texel_s * (0.5 + 1.5 * tan_s)));
+                    let hit_s = textureSampleCompareLevel(shadow_map, shadow_sampler,
+                        clamp(sp_s.xy, vec2<f32>(0.002), vec2<f32>(0.998)), sp_s.z);
+                    spec_lit = mix(1.0, mix(0.08, 1.0, hit_s), sfade * ramp_s);
+                }
+            }
             let sun_tint = mix(vec3<f32>(1.0), frame.sky_color * 2.0, 0.35);
-            let glint = shine(n, light_dir, view, smoothness) * input.light.y * specular;
+            let glint = shine(n, light_dir, view, smoothness) * input.light.y * specular * spec_lit;
             // Schlick: F0 is the head-on share; grazing angles mirror more.
             // The grazing RAMP is scaled by F0 itself (to 3x) rather than
             // the textbook (1-F0): pure Schlick's largest boost goes to
@@ -625,28 +809,20 @@ fn material(input: MaterialInput) -> Surface {
             // (F0 >= .9) saturate the cap at 3x and are untouched.
             let hv = max(dot(normalize(light_dir + view), view), 0.0);
             let graze = min(f0 * 3.0, vec3<f32>(1.0));
-            let f_ang = f0 + graze * pow(1.0 - hv, 5.0);
+            let mh = 1.0 - hv;
+            let mh2 = mh * mh;
+            let f_ang = f0 + graze * (mh2 * mh2 * mh);
             color += glint * 0.5 * f_ang * sun_tint;
         }
     }
 
-    // LabPBR's subsurface: the sun shining through a translucent
-    // surface toward the eye (blue 65-255 = the fraction). Two gates
-    // beyond the sun: the FACE must point away from the sun (a
-    // backlit side is what transmission is), or every upward lawn
-    // facing a low sun gets a flat albedo add — washed-out grass,
-    // shipped 0.17.0, owner: "grass and leaves seem washed out".
-    // And the add is half-rate: it is a highlight through leaves,
-    // not a second sun. Lava and water carry their own light.
     // LabPBR's subsurface: SUNlight through a translucent surface
     // toward the eye (blue 65-255 = the fraction). Sun-specific vectors
     // — frame.light_direction is the MOON by night, and a warm-white
-    // moonlit transmission glow is wrong (review: leaves glowed at
-    // midnight). sun_direction goes below the horizon at night, which
-    // is this block's off switch; the y ramp fades it at dawn/dusk.
-    // Gates: the FACE must point away from the sun (backlit is what
-    // transmission is — the wash-out fix), input.light.y keeps caves
-    // and covered spots out, fluids carry their own light.
+    // moonlit transmission glow is wrong. sun_direction goes below the
+    // horizon at night, which is this block's off switch; the y ramp
+    // fades it at dawn/dusk. Gates: the FACE must point away from the
+    // sun, input.light.y keeps caves out, fluids carry their own light.
     if sss > 0.0 && sss_back > 0.0 && input.fluid == 0u {
         let sun = frame.sun_direction;
         let day = clamp(sun.y * 6.0, 0.0, 1.0);
@@ -658,9 +834,13 @@ fn material(input: MaterialInput) -> Surface {
         }
     }
 
-    // LabPBR's per-texel emission: glowing ore, a lamp's filament
+    // LabPBR's per-texel emission: glowing ore, a lamp's filament.
+    // Reads the RAW albedo, not base: base carries the per-face shade stair,
+    // baked AO and biome tint, and a self-light that swings with face
+    // orientation is the wrong law — the identical verdict the ore-glow entry
+    // below carries, finally applied to this path too (0.17.22 review).
     if emission_map > 0.0 {
-        color += base * emission_map * 0.5;
+        color += albedo_rgb * emission_map * 0.5;
     }
 
     // Ore glow: the manifest names the fourteen glowing sprites outright

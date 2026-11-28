@@ -15,6 +15,9 @@ fn post(input: PostInput) -> vec4<f32> {
     let knee = 1.0;
     let soft = clamp(l - knee + 0.5, 0.0, 1.0);
     let w = max(l - knee, soft * soft * 0.5) / max(l, 1e-4);
+    if w <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
     let sky = select(1.0, 0.3, depth_at(input.uv) == 0.0);
     return vec4<f32>(c * w * bloom * sky, 1.0);
 }

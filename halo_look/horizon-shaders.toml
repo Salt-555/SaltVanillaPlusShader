@@ -1,7 +1,7 @@
 schema = 1
 id = "halo_look"
 name = "Halo Look"
-version = "0.17.12"
+version = "0.17.29"
 api = "0.2"
 description = "Sun shadows from a shadow map, LabPBR surfaces (F0 metals, sun backlight through translucent foliage, rain-darkened porous materials, optional height relief), spectral water with absorption and foam, coloured block light, wind on leaves and plants, sun and moon shafts, aurora and lightning, ground fog, bloom, film grain, and an ACES filmic curve. Heavy sampling at half and quarter resolution. No ray tracing."
 authors = ["Artemis"]
@@ -11,10 +11,15 @@ shared = ["common.wgsl"]
 [sky]
 file = "sky.wgsl"
 name = "Atmosphere"
+reads = ["sky_lut"]
 
 [vertex]
 file = "vertex.wgsl"
 name = "Wind"
+
+[weather]
+file = "weather.wgsl"
+name = "Rain and snow"
 
 [material]
 file = "material.wgsl"
@@ -23,7 +28,7 @@ reads = ["wave_clock"]
 
 [displacement]
 distance = 12.0
-cells = 16
+cells = 32
 option = "surface_geometry"
 
 [shadow]
@@ -54,12 +59,13 @@ id = 2
 sprites = ["block/short_grass", "block/fern", "block/large_fern_*",
            "block/tall_grass_*", "block/*_sapling", "block/dead_bush", "block/hanging_roots",
            "block/crimson_roots", "block/warped_roots", "block/poppy", "block/dandelion",
-           "block/allium", "block/azure_bluet", "block/*_tulip", "block/tulips",
+           "block/allium", "block/azure_bluet", "block/*_tulip",
            "block/blue_orchid", "block/oxeye_daisy", "block/cornflower",
            "block/lily_of_the_valley", "block/wither_rose", "block/sunflower*",
            "block/lilac_*", "block/peony_*", "block/rose_bush_*", "block/torchflower*",
-           "block/pitcher_plant*", "block/pitcher_crop_*", "block/sugar_cane",
-           "block/stage_*", "block/seagrass*", "block/tall_seagrass_*", "block/kelp*", "block/red_mushroom",
+           "block/pitcher_crop_*", "block/sugar_cane",
+           "block/wheat_stage*", "block/carrots_stage*", "block/potatoes_stage*",
+           "block/beetroots_stage*", "block/seagrass*", "block/tall_seagrass_*", "block/kelp*", "block/red_mushroom",
            "block/brown_mushroom", "block/crimson_fungus", "block/warped_fungus"]
 
 [[materials]]
@@ -96,14 +102,32 @@ file = "tonemap.wgsl"
 name = "Filmic curve"
 
 [[resource]]
+name = "sky_lut"
+format = "rgba16float"
+size = [256, 128]
+keep = "view"
+
+[[resource]]
 name = "rays_hist"
 format = "rgba16float"
 scale = 0.25
 keep = "view"
 
+# Kept, not just a post output: the engine preserves a post pass's alpha ONLY when
+# `output` names a kept resource (stages.rs POST_ENTRIES_KEPT — the generic entry
+# returns vec4(rgb, 1.0)). shade_buf carries linear distance in A for composite's
+# depth-guided upsample, exactly like rays_hist; as a plain output its alpha was
+# destroyed to 1.0 every frame and the filter silently degraded to bilinear
+# (found at the 0.17.21 review fleet).
+[[resource]]
+name = "shade_buf"
+format = "rgba16float"
+scale = 0.5
+keep = "view"
+
 [[resource]]
 name = "wave_clock"
-buffer = 116
+buffer = 120
 element = "f32"
 keep = "view"
 
@@ -116,16 +140,26 @@ dispatch = [1, 1, 1]
 workgroup = [1, 1, 1]
 writes = ["wave_clock"]
 
+# Precomputes aurora, moon coronet, airglow, warm sunset scatter, lightning, and
+# zenith curve into a 256x128 HDR Sky-View LUT once per frame (32K threads vs 8.3M).
+[[before_world]]
+file = "pre/sky_lut.wgsl"
+dispatch = [256, 128, 1]
+workgroup = [8, 8, 1]
+writes = ["sky_lut"]
+
+# No `scale` on this entry by engine contract, not by oversight: an `output`
+# naming a kept texture writes at that texture's own size (shade_buf declares
+# scale 0.5 above) and the manifest refuses the pass if scale appears. Same law
+# as the shaft-history entry below.
 [[post]]
 file = "post/shade.wgsl"
 name = "Shade (half res)"
 output = "shade_buf"
-scale = 0.5
 
-# The shaft pair runs AHEAD of the bloom trio on purpose (0.16.42): the blur's
-# vertical leg folds rays_hist into glow_blur at quarter res, so composite
-# samples one merged additive field instead of two. Reordering these passes
-# without moving the fold would read a stale (previous-frame) rays_hist.
+# The shaft pair writes rays_hist (quarter-res RGB + linear distance in A) ahead of
+# composite, which upsamples it with a 4-tap depth-guided joint-bilateral filter so
+# bright shafts never bleed across foreground silhouettes.
 [[post]]
 file = "post/god_rays.wgsl"
 name = "Sun shafts"
@@ -159,12 +193,12 @@ scale = 0.25
 file = "post/bloom_blur_v.wgsl"
 name = "Bloom blur V"
 output = "glow_blur"
-reads = ["rays_hist"]
 scale = 0.25
 
 [[post]]
 file = "post/composite.wgsl"
 name = "Composite and grade"
+reads = ["rays_hist", "shade_buf"]
 
 [[options]]
 id = "shadows"
@@ -242,7 +276,7 @@ default = false
 [[options]]
 id = "pbr_relief"
 name = "Surface relief"
-description = "How deep a texture pack's heights carve block faces near you, when Surface geometry is on. A near-zero depth makes the grid fight itself, so the floor is 0.05."
+description = "How deep a texture pack's heights carve block faces near you. Drives Steep POM and height self-shadowing out to 28 blocks, and sets 3D mesh depth when Surface geometry is on. Floor is 0.05 so the displacement grid never z-fights."
 type = "float"
 default = 0.25
 min = 0.05
@@ -476,11 +510,21 @@ max = 160.0
 step = 1.0
 
 [[options]]
+id = "aerial_haze"
+name = "Aerial perspective"
+description = "Sun-tinted atmospheric haze over distant mountains and forests so far terrain blends into the sky instead of cutting off."
+type = "float"
+default = 0.25
+min = 0.0
+max = 1.0
+step = 0.05
+
+[[options]]
 id = "stars"
 name = "Stars and galaxy"
-description = "A field of steady stars and the galaxy's dust band on clear nights. Cheap: a handful of integer hashes on sky pixels."
+description = "Extra pack-side star field and galaxy dust on clear nights. Default 0 keeps Horizon's own rotating star dome singular so two star layers never slide against each other."
 type = "float"
-default = 1.0
+default = 0.0
 min = 0.0
 max = 1.0
 step = 0.05
@@ -535,6 +579,14 @@ min = 0.0
 max = 1.0
 step = 0.05
 
+[[options]]
+id = "tonemap_curve"
+name = "Tone curve"
+description = "ACES gives punchy filmic contrast; AgX preserves hue saturation in bright highlights like ore glow, soul fire, and sunsets."
+type = "choice"
+values = ["ACES", "AgX"]
+default = "ACES"
+
 [[pages]]
 id = "main"
 name = "Halo Look"
@@ -550,13 +602,13 @@ items = ["shadows", "shadow_resolution", "shadow_distance", "shadow_softness", "
 id = "colour"
 name = "Colour"
 description = "Bloom, grade, clarity, edges and the sky."
-items = ["bloom", "saturation", "warmth", "clarity", "vignette", "film_grain", "edge_smooth", "sky_haze", "stars", "aurora", "moon_halo", "night_grade"]
+items = ["bloom", "tonemap_curve", "saturation", "warmth", "clarity", "vignette", "film_grain", "edge_smooth", "sky_haze", "stars", "aurora", "moon_halo", "night_grade"]
 
 [[pages]]
 id = "world"
 name = "Wind"
 description = "The living world: the wind itself is pure vertex work; the fog and the storm's flash are screen effects."
-items = ["wave_strength", "storm", "ground_fog", "fog_line"]
+items = ["wave_strength", "storm", "ground_fog", "fog_line", "aerial_haze"]
 
 [[pages]]
 id = "water"
@@ -601,4 +653,4 @@ id = "ripple_b"
 file = "textures/ripple_b.png"
 
 [budget]
-gpu_ms = 0.8
+gpu_ms = 2.0

@@ -16,6 +16,21 @@ const LOBE_K: f32 = 0.68;
 const LOBE_C1: f32 = 1.0069587230682373;
 const LOBE_C0: f32 = 0.00695878965780139;
 
+// Shared volumetric forward-scatter phase: base Schlick lobe (exact 0 at mu = -1)
+// plus a tight Mie corona / silver-lining band near mu = 1. Shared by god_rays.wgsl
+// and rays_accum.wgsl so the history pass's angular bail can never drift.
+fn shaft_glow(mu: f32) -> f32 {
+    let lw = 0.32 / max(1.0 - LOBE_K * mu, 0.02);
+    let base = (lw * lw * lw) * LOBE_C1 - LOBE_C0;
+    let m = max(mu, 0.0);
+    let m2 = m * m;
+    let m4 = m2 * m2;
+    let m8 = m4 * m4;
+    let m16 = m8 * m8;
+    let m32 = m16 * m16;
+    return base + m32 * 0.45 + m8 * 0.12;
+}
+
 // The shaft history's blend weight: pow(0.78, dt*60) == exp2(dt * KEEP_K), the
 // dt-normalized 22%-fresh-per-60fps-frame keep (same time constant at any frame
 // rate); the constant is 60*log2(0.78) in f32.
@@ -31,12 +46,27 @@ fn fresnel_schlick(cos_t: f32, f0: f32) -> f32 {
 // Largest component of a vector (a vec3's "any strength").
 fn max3(v: vec3<f32>) -> f32 { return max(v.x, max(v.y, v.z)); }
 
-// Blinn-Phong highlight, roughness as a perceptual smoothness (LabPBR's r).
+// GGX / Trowbridge-Reitz microfacet specular (D * V * NdotL), Karis-style
+// height-correlated approximation with a tuned 0.25 gain and a hard cap at 8 —
+// a game-tuned lobe, not a strict energy normalization (single-scatter GGX loses
+// energy at high roughness; the gain compensates near the mirror end). Long
+// highlight tails without a pow().
+// Perceptual smoothness (LabPBR r, 0..1) maps to rough = (1 - s)^2, a2 = rough^2.
 fn shine(n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, smoothness: f32) -> f32 {
-    let rough = (1.0 - smoothness) * (1.0 - smoothness);
+    let ndl = max(dot(n, l), 0.0);
+    if ndl <= 0.0 {
+        return 0.0;
+    }
+    let ndv = max(dot(n, v), 1e-4);
     let h = normalize(l + v);
-    let power = 2.0 / max(rough * rough, 1e-4);
-    return pow(max(dot(n, h), 0.0), min(power, 4096.0)) * max(dot(n, l), 0.0);
+    let ndh = max(dot(n, h), 0.0);
+    let rough = max((1.0 - smoothness) * (1.0 - smoothness), 0.025);
+    let a2 = rough * rough;
+    let d_den = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / max(3.14159265 * d_den * d_den, 1e-5);
+    // Fast height-correlated Smith-GGX visibility (Hammon 2017 / Filament).
+    let vis = 0.5 / max(mix(2.0 * ndl * ndv, ndl + ndv, rough), 1e-4);
+    return min(d * vis * ndl * 0.25, 8.0);
 }
 
 // A normal map's tangent-space normal into world axes.

@@ -1,4 +1,4 @@
-# Halo Look 0.17.12
+# Halo Look 0.17.29
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -17,17 +17,20 @@ Written against `docs/shaders.md` and
 | `[material]` | `material.wgsl` | LabPBR normals and specular, coloured block light, and water: a traveling dispersive swell with breathing modulation (hand-unrolled, frame-constant terms read from the wave clock), scrolled ripple maps, the vanilla flow-boil overlay close in, depth absorption, foam, planar mirror, distance-scaled glitter |
 | `[shadow]` | manifest | 1024 map over 64 blocks, player-selectable resolution and distance |
 | `[reflection]` | manifest | quarter-res planar water mirror: the planar draw is a full second world pass, the pack's one big bill at native 4K |
-| `[[before_world]]` | `pre/wave_clock.wgsl` | one dispatch a frame: folds the spectrum's frame-constant sines and time products (22 transcendentals per water pixel) into the `wave_clock` buffer the material stage reads |
-| `[[post]]` | `post/shade.wgsl` | half-res sun/moon shadow with a distance fade, tint through water and glass, 6-tap contact shading |
+| `[[before_world]]` | `pre/wave_clock.wgsl` | one dispatch a frame: folds the spectrum's frame-constant sines and time products (22 transcendentals per water pixel) into the `wave_clock` buffer the material stage reads; also accumulates the monotonic clock the travel/scroll phases ride (frame.time wraps hourly) |
+| `[[before_world]]` | `pre/sky_lut.wgsl` | 32K threads a frame evaluate aurora, the 5-lobe moon coronet, airglow, warm low-sun scatter and lightning into the 256x128 `sky_lut` the sky stage bilinearly samples, replacing per-pixel chains on 8.3M sky pixels |
+| `[[post]]` | `post/shade.wgsl` | half-res sun/moon shadow with a distance fade, tint through water and glass, 6-tap contact shading (reverse-Z fast reject); packs linear distance in A |
 | `[[post]]` | `post/god_rays.wgsl` | quarter-res volumetric march: four jittered shadow-map samples per ray; sun by day, moon (the night caster) by night |
-| `[[post]]` | `post/rays_accum.wgsl` | shaft history: reprojects last frame's cell by the engine's camera-motion law, neighbourhood-clamps it, blends ~thirteen frames of four-step samples; runs ahead of the bloom trio so the blur's vertical leg can fold its output |
+| `[[post]]` | `post/rays_accum.wgsl` | shaft history: reprojects last frame's cell by the engine's camera-motion law, neighbourhood-clamps it, blends ~thirteen frames of four-step samples |
 | `[[post]]` | `post/bloom_bright.wgsl` | quarter-res bright pass, soft knee at white |
-| `[[post]]` | `post/bloom_blur.wgsl` | quarter-res 7-tap horizontal blur |
-| `[[post]]` | `post/bloom_blur_v.wgsl` | the vertical leg, pair-split so each reads one cache-resident strip; folds rays_hist in per texel so composite pays ONE sample for bloom plus shafts |
-| `[[resource]]` | `rays_hist` | the kept history itself: quarter-res rgba16float, held across frames within a view |
-| `[[resource]]` | `wave_clock` | the frame-constant wave terms: 29 f32 slots, written by the before-world dispatch, read by `[material] reads` |
-| `[[post]]` | `post/composite.wgsl` | shade and the merged bloom+shaft field (one full-res sample), ground fog with a shadow verdict, time-of-day grade, vignette, edge-directed smoothing by `textureLoad` |
-| `[[tonemap]]` | `tonemap.wgsl` | the ACES filmic fit, last |
+| `[[post]]` | `post/bloom_blur.wgsl` | quarter-res 5-tap bilinear horizontal blur (folds the 7-tap 1/(1+0.55 i^2) kernel exactly) |
+| `[[post]]` | `post/bloom_blur_v.wgsl` | the vertical leg, pair-split so each reads one cache-resident strip |
+| `[[resource]]` | `rays_hist` | the kept shaft history: quarter-res rgba16float + linear distance in A, held across frames within a view |
+| `[[resource]]` | `shade_buf` | the kept half-res shade target: RGB shade + linear distance in A; kept-ness is what preserves its alpha through the engine's post entry (stages.rs POST_ENTRIES_KEPT) so composite's upsample is genuinely depth-guided |
+| `[[resource]]` | `sky_lut` | the 256x128 rgba16float Sky-View LUT written before the world, read by `[sky]` |
+| `[[resource]]` | `wave_clock` | the frame-constant wave terms: 30 f32 slots (slot 29 = monotonic clock), written by the before-world dispatch, read by `[material] reads` |
+| `[[post]]` | `post/composite.wgsl` | shade and shafts upsampled with 4-tap joint-bilateral depth filters (linear distance in A), bloom add, ground fog with a shadow verdict, aerial perspective, time-of-day grade, vignette, edge-directed smoothing by `textureLoad`; mirrors the producers' blackout gates so black targets are never read |
+| `[[tonemap]]` | `tonemap.wgsl` | the ACES filmic fit or AgX (option), last |
 | shared | `common.wgsl` | luma, Fresnel, specular, normal mapping, world reconstruction, sky gradient, integer value noise, the spectrum tables, the shaft lobe constants |
 | `[[textures]]` | `textures/ripple_a.png`, `ripple_b.png` | tileable capillary normal maps (generated band-limited, seamless by construction) |
 
@@ -98,13 +101,14 @@ equal phase slides crests along the shoreline, the cheap form of wave refraction
 ## Options
 
 Options > Video Settings > Shaders > Shader Packs > Halo Look. A main page plus four
-sub-pages, listing all 35 options as the menu actually files them:
+sub-pages, listing all 40 options as the menu actually files them:
 
-**Light and shadow** (9): `shadows`, `shadow_resolution`, `shadow_distance`,
-`shadow_softness`, `contact_ao`, `god_rays`, `moon_shafts`, `specular`, `ore_glow`.
-**Colour** (12): `bloom`, `saturation`, `warmth`, `clarity`, `vignette`, `film_grain`,
-`edge_smooth`, `sky_haze`, `stars`, `aurora`, `moon_halo`, `night_grade`.
-**Wind** (4): `wave_strength`, `storm`, `ground_fog`, `fog_line`.
+**Light and shadow** (12): `shadows`, `shadow_resolution`, `shadow_distance`,
+`shadow_softness`, `contact_ao`, `god_rays`, `moon_shafts`, `specular`, `sss_back`,
+`surface_geometry`, `pbr_relief`, `ore_glow`.
+**Colour** (13): `bloom`, `tonemap_curve`, `saturation`, `warmth`, `clarity`, `vignette`,
+`film_grain`, `edge_smooth`, `sky_haze`, `stars`, `aurora`, `moon_halo`, `night_grade`.
+**Wind** (5): `wave_strength`, `storm`, `ground_fog`, `fog_line`, `aerial_haze`.
 **Water and lamps** (10): `reflections`, `water_waves`, `wave_bend`,
 `reflection_distort`, `refraction`, `water_murk`, `water_foam`, `sparkle`,
 `vanilla_flow`, `colored_light`.
@@ -130,6 +134,16 @@ square is drawn again each frame).
 
 ## Lessons recorded in the code
 
+- A post pass's OUTPUT ALPHA survives the engine's entry point only when `output`
+  names a kept `[[resource]]` (stages.rs POST_ENTRIES_KEPT vs the generic entry's
+  `vec4(rgb, 1.0)`). A data channel packed into a plain post target's alpha is
+  destroyed at the write, silently: the shade_buf bilateral upsample ran on a
+  constant-1.0 depth channel for three versions before the 0.17.21 review fleet
+  caught it. Pack the channel, declare the resource.
+- `frame.time` wraps to 0 every hour (Frame table). Sines of it are continuous
+  across the wrap; anything LINEAR in it (a travel phase, a texture scroll)
+  teleports its whole accumulated phase in one frame, once an hour, everywhere at
+  once. Linear water phases ride the monotonic clock in wave_clock slot 29.
 - Merging bloom bright and blur into one pass measured 0.217 ms against 0.133 ms for the
   pair: the tap blur reads a small cache-resident target, while each merged tap re-reads
   the full-size `scene_color` with bilinear filtering. Fewer passes is not fewer fetches.
@@ -151,6 +165,12 @@ square is drawn again each frame).
   boundary ring can hold garbage gradients — bounded small by the clamp and the weight
   (< 5e-4 slope, unmeasurable) but not zero. If that fetch is ever restructured, hoist the
   derivative calls out of the guard and keep only the fetch itself guarded.
+
+- Only the solid material pipelines write the surface target (engine:
+  `native_material.rs:864`), so `surface_at` / skylight reads are zero on every
+  water pixel. Any post effect gated on surface data silently loses lakes; the
+  water-identity lever is `frame.has_reflection` + `frame.water_plane` (see the
+  ground-fog block in `post/composite.wgsl`), not the surface target.
 
 ## Build, check, install
 

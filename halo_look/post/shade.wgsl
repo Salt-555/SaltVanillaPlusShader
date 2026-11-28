@@ -11,13 +11,19 @@ override contact_ao: f32 = 0.5;
 // neighbour's depth load and its occlusion contribution. 0.0 is exactly what the
 // old loop's skipped branches added (0.16.42).
 fn ao_tap(uv: vec2<f32>, ring: vec2<f32>, dsize: vec2<f32>,
-          pos: vec3<f32>, normal: vec3<f32>, bearing: vec2<f32>) -> f32 {
+          pos: vec3<f32>, normal: vec3<f32>, bearing: vec2<f32>,
+          depth: f32, away: f32) -> f32 {
     let suv = uv + bearing * ring;
     // Index-domain clamp, the pack-wide convention: a rail-riding tap reads the
     // edge texel instead of stepping one past the last one (0.16.43).
     let sidx = clamp(vec2<i32>(suv * dsize), vec2<i32>(0, 0), vec2<i32>(dsize) - vec2<i32>(1, 1));
     let sd = textureLoad(scene_depth, sidx, 0);
-    if sd == 0.0 {
+    // Reverse-Z fast reject: sky (sd == 0) or a background neighbor failing
+    // sd >= 0.65*depth (with away > 4) sits at least ~1.4 blocks behind pos —
+    // outside Contact AO's 1.2-block radius, so it cannot occlude; skips the
+    // 4x4 view_position() unproject. (1.4, not 2.15: the old figure divided by
+    // depth wrongly at the boundary; the reject stands on radius 1.2 < 1.4.)
+    if sd == 0.0 || (away > 4.0 && sd < depth * 0.65) {
         return 0.0;
     }
     let d = view_position(suv, sd) - pos;
@@ -29,29 +35,33 @@ fn ao_tap(uv: vec2<f32>, ring: vec2<f32>, dsize: vec2<f32>,
 }
 
 fn post(input: PostInput) -> vec4<f32> {
-    let white = vec4<f32>(1.0);
     let depth = depth_at(input.uv);
     if depth == 0.0 {
-        return white;                              // the sky is never shaded
-    }
-    if !shadows && contact_ao <= 0.001 {
-        return white;                              // both off: nothing to read
-    }
-    // scene_surface is the world's size, so map by uv, not by this target's pixel
-    let s = surface_at(vec2<i32>(input.uv * frame.resolution));
-    if !s.present {
-        return white;                              // an entity, water or glass keeps its own light
+        return vec4<f32>(1.0, 1.0, 1.0, 400.0);    // the sky is never shaded
     }
     let pos = view_position(input.uv, depth);
     let away = length(pos);
+    let lin_dist = min(away, 400.0);
+    let ground = max(abs(pos.x), abs(pos.z));
+    let shadow_fade = 1.0 - smoothstep(frame.shadow_distance * 0.75, frame.shadow_distance, ground);
+    let ao_fade = 1.0 - smoothstep(32.0, 40.0, away);
+    let do_shadow = shadows && frame.has_shadow == 1u && shadow_fade > 0.001;
+    let do_ao = contact_ao > 0.001 && ao_fade > 0.001;
+    if !do_shadow && !do_ao {
+        return vec4<f32>(1.0, 1.0, 1.0, lin_dist); // beyond both shadow and AO reach
+    }
+
+    // scene_surface is the world's size, so map by uv, not by this target's pixel
+    let s = surface_at(vec2<i32>(input.uv * frame.resolution));
+    if !s.present {
+        return vec4<f32>(1.0, 1.0, 1.0, lin_dist); // an entity, water or glass keeps its own light
+    }
     let sky_part = clamp(s.data, 0.0, 1.0);        // the sky light the material stage stored
     var shade = vec3<f32>(1.0);
 
     // Past the map's square the comparison sampler clamps to its edge and invents shadow,
     // so fade out over the last quarter and skip the reads entirely beyond it.
-    let ground = max(abs(pos.x), abs(pos.z));
-    let shadow_fade = 1.0 - smoothstep(frame.shadow_distance * 0.75, frame.shadow_distance, ground);
-    if shadows && frame.has_shadow == 1u && shadow_fade > 0.001 {
+    if do_shadow {
         let l = frame.light_direction;
         // A shadow attenuates the DIRECT sun, and a face edge-on to the light receives none.
         // Weighting by N.L instead of the sun's elevation is what stops shadow-map error being
@@ -103,22 +113,28 @@ fn post(input: PostInput) -> vec4<f32> {
     // Contact shading is a 1.2-block effect: past about 40 blocks it is sub-pixel, so fade
     // it out and skip its reads on the distant majority of the screen. Six taps; cutting to
     // four buys an unmeasurable 0.001 ms at coarser occlusion.
-    let ao_fade = 1.0 - smoothstep(32.0, 40.0, away);
-    if contact_ao > 0.001 && ao_fade > 0.001 {
+    if do_ao {
         let dsize = vec2<f32>(textureDimensions(scene_depth));
         let ring = clamp(24.0 / max(away, 0.5), 2.0, 16.0) / dsize;
-        // Six literal bearing vectors — the exact f32 values the loop's cos/sin
-        // produced — replace twelve runtime trig calls per AO pixel and the
-        // driver's unroll bet (0.16.42).
+        // Per-pixel R2 rotation over the 60-degree hexagon symmetry removes fixed
+        // spoke banding on smooth slopes while keeping the six literal base bearings.
+        let ang = fract(52.9829189 * fract(dot(input.pixel, vec2<f32>(0.7548776662, 0.5698403028)))) * 1.04719755;
+        let ca = cos(ang);
+        let sa = sin(ang);
+        let b0 = vec2<f32>(ca, sa);
+        let b1 = vec2<f32>(0.4999999701976776 * ca - 0.866025447845459 * sa,
+                           0.4999999701976776 * sa + 0.866025447845459 * ca);
+        let b2 = vec2<f32>(-0.5000000596046448 * ca - 0.8660253882408142 * sa,
+                           -0.5000000596046448 * sa + 0.8660253882408142 * ca);
         var occ = 0.0;
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(1.0, 0.0));
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(0.4999999701976776, 0.866025447845459));
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(-0.5000000596046448, 0.8660253882408142));
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(-1.0, -8.742277657347586e-08));
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(-0.49999991059303284, -0.866025447845459));
-        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, vec2<f32>(0.49999991059303284, -0.866025447845459));
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, b0, depth, away);
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, b1, depth, away);
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, b2, depth, away);
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, -b0, depth, away);
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, -b1, depth, away);
+        occ += ao_tap(input.uv, ring, dsize, pos, s.normal, -b2, depth, away);
         shade *= 1.0 - clamp(occ / 6.0, 0.0, 1.0) * contact_ao * 0.65 * ao_fade;
     }
 
-    return vec4<f32>(clamp(shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return vec4<f32>(clamp(shade, vec3<f32>(0.0), vec3<f32>(1.0)), lin_dist);
 }
