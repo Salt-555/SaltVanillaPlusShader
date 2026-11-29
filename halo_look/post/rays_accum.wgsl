@@ -120,7 +120,5 @@ fn post(input: PostInput) -> vec4<f32> {
     // doesn't evict its own accumulation: stable beams keep every frame.
     let dis = max3(abs(hist - cur)) / (max3(max(hist, cur)) + 0.15);
     keep *= 1.0 - smoothstep(0.25, 0.6, dis);
-    // 22% fresh per 60fps frame: 0.78^14 = 3% residue — ~thirteen frames to
-    // 96% at any frame rate, by construction.
     return vec4<f32>(mix(cur, hist, keep), lin_dist);
 }

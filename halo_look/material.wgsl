@@ -5,6 +5,12 @@
 override specular: f32 = 0.8;
 override sss_back: f32 = 1.0;
 override pbr_relief: f32 = 0.25;
+// Loader contract, NOT dead code: every manifest float/bool option must be
+// declared as an override by some stage even when nothing in the pack reads it
+// (this one is consumed by the manifest's [displacement] option= gate). Delete
+// this line and the pack is refused: "no stage declares override
+// surface_geometry: bool". The engine-consumed options (shadow_resolution,
+// shadow_distance) are the only exemptions.
 override surface_geometry: bool = false;
 override reflections: bool = true;
 override water_waves: f32 = 1.0;
@@ -23,8 +29,6 @@ override shadows: bool = true;
 // terrain's, on the same taps — one switch for one perceptual property.
 override shadow_softness: f32 = 0.0;
 override ore_glow: f32 = 0.5;
-
-
 
 // The ripple layers' two fixed bearings off the live heading, as exact f32 angle constants
 // for the addition formulas in the water branch (cos(h+0.35), sin(h+0.35), cos(h-0.55),
@@ -56,7 +60,7 @@ const SIN55: f32 = 0.5226872563362122;
 // sqrt(S2), the squeeze-corrected celerity — see WF_OMEGA in common.wgsl; the
 // frame-constant folds ride the clock's monotonic tm, never frame.time, which wraps
 // hourly — nothing linear in time may touch that name here), a life envelope and a
-// travel sway, both from pre/wave_clock.wgsl as before. Depth enters only as a
+// travel sway, both from pre/wave_clock.wgsl. Depth enters only as a
 // pattern-slide of the swell octave along the depth contours (equal depth
 // = equal pattern — the shore-coupling law, kept); the far sea's floor depth comes
 // from LOD-quantized geometry, so that slide fades out by 70 blocks rather than
@@ -65,12 +69,12 @@ const SIN55: f32 = 0.5226872563362122;
 // quintic lattice noise's own analytic derivatives off the same four corner
 // hashes, so the normal slope (-grad h), crest curvature (-Laplacian, the foam
 // and sparkle carrier) and the height itself (crest transmission) cost ONE noise
-// stack per octave — not three height probes as at 0.17.30, whose finite
-// differences tripled the water bill for numbers vgrad hands over for free. The
-// kernel is the quintic smootherstep specifically so the Laplacian is C0 across
-// cell bounds (see common.wgsl); amplitude, curvature and height factors were
-// re-solved in numpy f32 (sea_cal2 replica of THIS code) to reproduce the old
-// seven-train sea's response fractions: P(crest>0), P(foam-crest>0),
+// stack per octave. Probing heights for finite differences instead would
+// triple the water bill for numbers vgrad hands over for free. The kernel is
+// the quintic smootherstep specifically so the Laplacian is C0 across cell
+// bounds (see common.wgsl); amplitude, curvature and height factors were solved
+// in numpy f32 (sea_cal2 replica of THIS code) against reference response
+// fractions: P(crest>0), P(foam-crest>0),
 // P(crest-glow past the clamp knee) and slope RMS. Crest and foam needed the
 // same factor to 1% — the two thresholds agree because the field, not the
 // sampling, owns the response.
@@ -108,7 +112,7 @@ const INV_TAU: f32 = 0.15915493667125702;      // 1/(2 pi): radians of travel ->
 // same downstream contract as every earlier water version.
 fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32,
               e1: vec2<f32>, e2: vec2<f32>) -> vec4<f32> {
-    // Aperiodic patches of calm and rough (shared by every octave, as before).
+    // Aperiodic patches of calm and rough, shared by every octave.
     let tmw = wave_clock[29u];  // monotonic clock: a lattice translation linear in frame.time teleports once an hour (wave_clock header law)
     let group = 0.70 + 0.30 * vnoise(q * 0.022 + vec2<f32>(ch, sh) * (tmw * 0.013));
     const STOKES: f32 = 0.2;   // crest-sharpening warp strength (sea_cal6, 0.17.57)
@@ -126,10 +130,10 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32,
         // the pixel's footprint SUPPORT ALONG THE OCTAVE'S BEARING (dx,dy) — the
         // e1/e2 parallelogram's extent in that direction. At grazing view the
         // pixel is long along the sightline: an octave bearing that way is truly
-        // more resolvable along the rows than the old worst-axis scalar allowed,
-        // while a cross-bearing octave compresses and retires first. (Diagonal
-        // bearings on square pixels cull up to 41% earlier than the scalar did —
-        // more honest support, a hair smoother far sea.)
+        // more resolvable along the rows than a worst-axis scalar sees, while a
+        // cross-bearing octave compresses and retires first. (A diagonal bearing
+        // on square pixels culls up to 41% earlier than a scalar would — more
+        // honest support, a hair smoother far sea.)
         let fd = abs(dx * e1.x + dy * e1.y) + abs(dx * e2.x + dy * e2.y);
         let keep = 1.0 - smoothstep(0.25, 0.75, f * fd);
         // TRAVEL arrives in radians (x INV_TAU -> cells); the breathing sway
@@ -151,9 +155,9 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32,
                                 (dy * q.x - dx * q.y) * fc), &lz);
         // Second-order (Stokes-like) height warp h -> h + eps*h^2, chain-consistent:
         // dH = (1+2 eps h) dh; the Laplacian gains the bound harmonic 2 eps |grad h|^2.
-        // Buys skewed crests (sharp tops, flat troughs) — the old field was symmetric,
-        // so foam peaked exactly where height peaked, by construction — and fills part
-        // of the swell-to-chop spectral gap with bound harmonics. Zero extra fetches:
+        // Buys skewed crests (sharp tops, flat troughs): a symmetric field would
+        // peak foam exactly on height peaks by construction. Fills part of the
+        // swell-to-chop spectral gap with bound harmonics. Zero extra fetches:
         // every term reuses this tap's own value, gradients and Laplacians.
         let hh = n.x * amp;
         let stw = 1.0 + 2.0 * STOKES * hh;
@@ -216,7 +220,7 @@ fn displacement(input: DisplacementInput) -> f32 {
 // every consumer that takes max(real, proxy) or (proxy - real) is self-gating:
 // zero change in air, real light restored under it.
 fn uw_sky(position: vec3<f32>) -> f32 {
-    // Gates (critic round, 0.17.52): the proxy exists ONLY because the engine
+    // Gates (0.17.52): the proxy exists ONLY because the engine
     // zeroes sky light for surfaces under water — so it may only speak when the
     // camera is actually submerged, in the overworld, and standing under a sky
     // its own column can see. Without these it manufactured 0.24-0.80 of phantom
@@ -228,7 +232,7 @@ fn uw_sky(position: vec3<f32>) -> f32 {
     // Sky access itself is UNMEASURABLE from a submerged frame: the engine
     // zeroes the whole sky channel for the camera too (eye_light and
     // eye_light_smooth both read 0.00 in an open pond at noon — probe 0.17.52h),
-    // so the critic's suggested eye_light gate would blackout every dive. The
+    // so a gate on eye_light would blackout every dive. The
     // so the gates cannot distinguish a sealed cave pool from an open sea
     // floor, and the depth floor below is where that ambiguity is paid: kept
     // low (0.10) so sealed pools stay near dark and torches carry them, as in
@@ -238,8 +242,7 @@ fn uw_sky(position: vec3<f32>) -> f32 {
     // Water is not a window: the surface sheds part of what hits it. The
     // physical interface loss is only ~0.94 (F0 0.02, small sky-dome tilt);
     // 0.80 is the owner-calibrated blend of that with turbidity and whitecap
-    // scatter — a taste constant, stated as one (critic round note; the old
-    // comment said 0.55 and the code said 0.80).
+    // scatter — a taste constant, stated as one.
     let surface_light = (0.27 + 0.73 * day) * 0.80;
     // The engine refuses to feed water_plane while the camera is under
     // (game.rs: `water_plane: if title || underwater ... None` — the mirror
@@ -253,9 +256,9 @@ fn uw_sky(position: vec3<f32>) -> f32 {
     // dim read, not a lit scene. The same floor is the sealed-cave-pool leak
     // (a cave at y20 gets ~0.06 of phantom sky at noon — dark in practice,
     // zero is unmeasurable until the engine exposes sky access underwater);
-    // raising readability here raises that leak on the same dial. (The earlier
-    // 0.30 floor leaked 4x this; a hard height window was tried at 0.17.53 and
-    // blacked out legitimate deep-ocean floors — reverted the same hour.)
+    // raising readability here raises that leak on the same dial. (A higher
+    // floor leaks sealed-pool phantom sky 4x over; a hard height window instead
+    // blacks out legitimate deep-ocean floors — the low floor is between.)
     let depth = max(63.0 - (position.y + frame.camera_position.y), 0.0);
     return surface_light * mix(1.0, 0.10, clamp(depth / 28.0, 0.0, 1.0));
 }
@@ -264,9 +267,9 @@ fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     var f = vanilla_fog(position);
     var tint = frame.fog_color;
     if frame.in_water > 0.0 {
-        // Original blue restored (0.17.51, owner: vanilla's look is the look
-        // he wants): murk 1.0 -> 110 blocks to look through, close to vanilla's
-        // 96 with a little of the visibility win kept. Slider extremes 550
+        // Vanilla's blue IS the look (owner, 0.17.51): murk 1.0 -> 110 blocks
+        // to look through, close to vanilla's 96 with a little of the
+        // visibility win kept. Slider extremes 550
         // (gin) to 44 (pea soup).
         let end_d = clamp(110.0 / water_murk, 40.0, 550.0);
         // NEVER fully blue (owner law, 0.17.37) — and readable (0.17.38): the
@@ -393,9 +396,8 @@ fn material(input: MaterialInput) -> Surface {
         // detail^3 for distance; and a shore weighting — wind chop is born against the
         // shallows and dies in the deep center, so `path` (the depth under the surface)
         // decides the energy: full in the first blocks, a third of it in open deep water.
-        // (chop and df_raw now live above, where the bearing gate reads them; df_raw
-        // additionally rides min(water_waves, 1.0) since 0.17.22: the slider governs
-        // the whole moving surface, capillaries included — 0 is now a flat sea.)
+        // df_raw rides min(water_waves, 1.0): the slider governs the whole
+        // moving surface, capillaries included — 0 is a flat sea.
         // The amplitude gate: below ~0.55% tilt the layer is sub-pixel by construction, so
         // ramp it to zero across this band and take the two un-mipped fetches, the patch-mix
         // noise and both rotations out with it. dfade -> 0 is the layer's own continuation at
@@ -559,12 +561,13 @@ fn material(input: MaterialInput) -> Surface {
         // shade from the wave normal so the surface reads as one body rather than lit blocks.
         let lm = input.lightmap;
         let g = luma(lm);
+        let uw = uw_sky(input.position);
         let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9))
-            + vec3<f32>(0.18, 0.32, 0.37) * max(uw_sky(input.position) - input.light.y, 0.0);
+            + vec3<f32>(0.18, 0.32, 0.37) * max(uw - input.light.y, 0.0);
         // The water's own sun system (caustics, glint, sparkle, the mirror
         // weight and fetch gate) rides the surface light, not the engine's
         // zeroed channel, so it survives the dive.
-        let lit_sky = max(input.light.y, uw_sky(input.position));
+        let lit_sky = max(input.light.y, uw);
         let ndl = clamp(dot(nw, light_dir) * 0.5 + 0.5, 0.0, 1.0);
         // Shallow bottom caustics: dual-offset ridged fetch of ripple_a/b projected onto
         // the lakebed along the sun ray, gated by depth, sun elevation, skylight, and
@@ -785,7 +788,7 @@ fn material(input: MaterialInput) -> Surface {
         return Surface(vec4<f32>(fogged(max(color, vec3<f32>(0.0)), input.position), alpha));
     }
 
-
+    let dist_cam = length(input.position);
     let pbr = block_pbr_maps();
     var n = n_geo;
     var smoothness = 0.0;
@@ -802,16 +805,15 @@ fn material(input: MaterialInput) -> Surface {
     if pbr {
         // Hybrid Steep Parallax Occlusion Mapping (POM) + [displacement] handoff:
         // scales depth by (1 - input.displaced) so 3D geometry owns close-up depth when
-        // enabled and POM seamlessly extends relief to 28 blocks (or runs 0..28 blocks
-        // when surface_geometry is off). Skips cutout foliage, water, and flat top-height
+        // enabled and POM seamlessly extends relief past the displacement grid,
+        // easing out across 20..30 blocks either way. Skips cutout foliage, water, and flat top-height
         // texels (nm0.a >= 0.996), keeping flat terrain near-free.
         var uv_p = input.uv;
         let lod = block_texture_lod();
         let t_vec = normalize(input.tangent.xyz);
         let b_vec = cross(n_geo, t_vec) * input.tangent.w;
         var nmap = block_normal_map_level(uv_p, lod);
-        let dist_t = length(input.position);
-        let relief_fade = 1.0 - smoothstep(20.0, 30.0, dist_t);
+        let relief_fade = 1.0 - smoothstep(20.0, 30.0, dist_cam);
         let solid_relief = !input.translucent && input.fluid == 0u && cov > 0.9
                            && input.material != 1u && input.material != 2u && input.material != 3u;
         let pom_strength = clamp(pbr_relief * 0.85, 0.0, 0.12);
@@ -902,9 +904,9 @@ fn material(input: MaterialInput) -> Surface {
         f0 = vec3<f32>(g);
         // 230-254 carry their reflectance IN g (0.902..0.999): scale albedo by
         // g itself, not a collapsed 0.9 — the constant mis-scaled the band by
-        // up to 11% and stepped hard into the 255 class (0.17.22 review).
-        if (g > 0.9) { f0 = albedo_rgb * max(g, 0.9); }
-        if (g > 0.999) { f0 = albedo_rgb; }
+        // up to 11% and stepped hard into the 255 class.
+        if g > 0.9 { f0 = albedo_rgb * max(g, 0.9); }
+        if g > 0.999 { f0 = albedo_rgb; }
         metal_damp = mix(vec3<f32>(1.0),
                          vec3<f32>(max(1.0 - max3(f0), 0.25)),
                          step(229.5 / 255.0, g));
@@ -941,7 +943,6 @@ fn material(input: MaterialInput) -> Surface {
     color += base * sky_missing * vec3<f32>(0.34, 0.50, 0.60)
            * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
 
-
     // coloured block light: shift the hue of the block-lit part, keep its brightness
     // the light grid is a trilinear 3D sample, eight fetches: skip it where no block
     // light reaches, which is most of a daylit surface. The engine's colour grid is
@@ -950,9 +951,9 @@ fn material(input: MaterialInput) -> Surface {
     // recentres — so the hue is faded in over the last stretch before 48, the
     // closest that edge ever gets. Then it fades with distance instead of switching
     // on at the cube's wall, however the cube moves.
-    let gf = min(min(1.0 - smoothstep(40.0, 48.0, abs(input.position.x)),
-                     1.0 - smoothstep(40.0, 48.0, abs(input.position.y))),
-                 1.0 - smoothstep(40.0, 48.0, abs(input.position.z)));
+    // One smoothstep at the max axis: smoothstep is monotone, so the minimum of
+    // the three per-axis fades IS the fade of their maximum. Bit-identical.
+    let gf = 1.0 - smoothstep(40.0, 48.0, max3(abs(input.position)));
     if colored_light > 0.0 && input.light.x > 0.01 && gf > 0.0 {
         let cl = block_light_color(input.position);
         // cl.a is the engine's own proximity term: (1 - d/level)^2 summed over
@@ -1004,8 +1005,7 @@ fn material(input: MaterialInput) -> Surface {
                    * frame.wetness * smoothstep(0.85, 0.96, input.light.y);
         if puddle > 0.002 {
             var pn_n = n_geo;
-            let pdist = length(input.position);
-            if frame.rain > 0.05 && pdist < 18.0 {
+            if frame.rain > 0.05 && dist_cam < 18.0 {
                 // One cheap per-cell expanding raindrop ring inside the puddle surface.
                 let cell = floor(pw.xz * 1.5);
                 let lf = fract(pw.xz * 1.5) - vec2<f32>(0.5);
@@ -1016,7 +1016,7 @@ fn material(input: MaterialInput) -> Surface {
                 let rad = length(dp);
                 let ring = sin((rad - cyc * 0.42) * 34.0)
                          * exp(-abs(rad - cyc * 0.42) * 18.0)
-                         * (1.0 - cyc) * (1.0 - smoothstep(10.0, 18.0, pdist));
+                         * (1.0 - cyc) * (1.0 - smoothstep(10.0, 18.0, dist_cam));
                 let dir2 = dp / max(rad, 1e-3);
                 pn_n = normalize(vec3<f32>(dir2.x * ring * 0.14, 1.0, dir2.y * ring * 0.14));
             }
@@ -1111,8 +1111,8 @@ fn material(input: MaterialInput) -> Surface {
     // LabPBR's per-texel emission: glowing ore, a lamp's filament.
     // Reads the RAW albedo, not base: base carries the per-face shade stair,
     // baked AO and biome tint, and a self-light that swings with face
-    // orientation is the wrong law — the identical verdict the ore-glow entry
-    // below carries, finally applied to this path too (0.17.22 review).
+    // orientation is the wrong law — the same verdict the ore-glow entry below
+    // carries applies to this path too.
     if emission_map > 0.0 {
         color += albedo_rgb * emission_map * 0.5;
     }
@@ -1138,7 +1138,6 @@ fn material(input: MaterialInput) -> Surface {
             max(lit.r, max(lit.g, lit.b)) - min(lit.r, min(lit.g, lit.b)));
         color += lit * max(ore_glow * fleck - emission_map * 0.5, 0.0);
     }
-
 
     if !input.translucent {
         // what the post passes read: world normal, smoothness, and the sky light as our own data

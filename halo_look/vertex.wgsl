@@ -43,10 +43,6 @@ fn vertex(input: VertexInput) -> vec3<f32> {
         anchor = 0.5 + 0.5 * (1.0 - clamp(input.uv.y, 0.0, 1.0));
     } else if kind == LEAVES {                   // leaves: the whole block, a little
         amp = 0.028;
-    } else {
-        // A solid-block id (the ore glow's 8, and any future one): the wind
-        // knows only plants. Pass through untouched.
-        return input.position;
     }
     amp = amp * (0.35 + gust) * wave_strength;
     let dx = (w1 * 0.6 + w2 * 0.4) * amp * anchor;

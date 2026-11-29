@@ -5,20 +5,18 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, frame.luminance);
 }
 
-
-// The shaft passes' forward-scatter constant, folded: k, its Schlick floor
-// ((1-k)/(1+k))^3 and the renormalization 1/(1-floor_) as literals, shared by
-// post/god_rays.wgsl and post/rays_accum.wgsl so the history's mirror of the
-// march's bail can never drift. glow = w^3 * LOBE_C1 - LOBE_C0 for
-// w = (1-k)/max(1-k*mu, 0.02); the floor subtraction that closes the lobe clean
-// at mu = -1 is documented at its first use in the march.
+// The shaft passes' shared volumetric forward-scatter phase: a base Schlick
+// lobe (exact 0 at mu = -1) plus a tight Mie corona / silver-lining band near
+// mu = 1, used by post/god_rays.wgsl and post/rays_accum.wgsl so the history's
+// mirror of the march's angular bail can never drift. The lobe constant k, its
+// Schlick floor ((1-k)/(1+k))^3 and the renormalization 1/(1-floor) are folded
+// into the literals: glow = w^3 * LOBE_C1 - LOBE_C0 for
+// w = (1-k)/max(1-k*mu, 0.02), the floor subtraction closing the lobe clean at
+// mu = -1.
 const LOBE_K: f32 = 0.68;
 const LOBE_C1: f32 = 1.0069587230682373;
 const LOBE_C0: f32 = 0.00695878965780139;
 
-// Shared volumetric forward-scatter phase: base Schlick lobe (exact 0 at mu = -1)
-// plus a tight Mie corona / silver-lining band near mu = 1. Shared by god_rays.wgsl
-// and rays_accum.wgsl so the history pass's angular bail can never drift.
 fn shaft_glow(mu: f32) -> f32 {
     let lw = 0.32 / max(1.0 - LOBE_K * mu, 0.02);
     let base = (lw * lw * lw) * LOBE_C1 - LOBE_C0;
@@ -102,7 +100,7 @@ fn sky_gradient(r: vec3<f32>) -> vec3<f32> {
 // i32 cast to u32 is two's complement, so the lattice is deterministic in every direction.
 // One seed multiply-pair is shared by the four lattice corners: in this wrapping ring the
 // x+1 and y+1 corners' seeds are the base plus the two constants, which is exact, and the
-// pack's hottest shared helper stops paying four multiply-pairs for one (0.16.42).
+// pack's hottest shared helper stops paying four multiply-pairs for one.
 fn hash2_tail(n: u32) -> f32 {
     var h = (n ^ (n >> 13u)) * 1274126177u;
     h = h ^ (h >> 16u);
@@ -132,7 +130,7 @@ fn vnoise(p: vec2<f32>) -> f32 {
 // .w = d2/dx2 of the lattice surface; d2/dz2 arrives through lz. The SPLIT is the
 // extra degree of freedom the anisotropic octaves need — each reweights the axes
 // by its own squeeze squared before summing; an isotropic octave just adds them,
-// which is exactly the old single Laplacian.
+// which is the isotropic Laplacian sum.
 fn vgrad(p: vec2<f32>, lz: ptr<function, f32>) -> vec4<f32> {
     let i = vec2<i32>(floor(p));
     let fx = p.x - f32(i.x);
@@ -198,9 +196,9 @@ var<private> WF_LIFEP : array<f32, 3> = array<f32, 3>(
 // Domain warp and live wind heading, shared by the swell and the ripple textures so
 // both wander under the same hand. `bend` is fed the crest-wander slider (wave_bend).
 fn wave_warp(q0: vec2<f32>, t: f32, bend: f32, hd: vec2<f32>) -> vec2<f32> {
-    // (0.17.57) the warp field sails DOWN the live wind (hd = (cos,sin) of
-    // wind_heading), not along a fixed world bearing — gust geometry points
-    // with the weather. |drift| kept near the old vector's magnitude.
+    // The warp field sails DOWN the live wind (hd = (cos,sin) of wind_heading),
+    // not along a fixed world bearing — gust geometry points with the weather.
+    // |drift| keeps the fixed-bearing magnitude: retune of direction only.
     let wx = vnoise(q0 * 0.016 + hd * (t * 0.024)) - 0.5;
     let wy = vnoise(q0 * 0.016 + vec2<f32>(31.7, 17.3) - hd * (t * 0.020)) - 0.5;
     return vec2<f32>(wx, wy) * bend * 3.0;

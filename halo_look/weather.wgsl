@@ -29,7 +29,7 @@ fn weather(input: WeatherInput) -> vec4<f32> {
     // the storm option and rain, the curtain on frame.thunder — in ordinary rain
     // the shell can flash where the curtain sits; pre-existing, documented.)
     // frame.thunder alone is the slow storm-intensity ramp — a constant lift,
-    // not a flash (0.17.22 review).
+    // not a flash.
     let strike = clamp(lightning(frame.time) * frame.thunder, 0.0, 1.5);
     let flash = vec3<f32>(0.65, 0.78, 1.0) * (frame.thunder * 0.03 + strike * 0.22);
 

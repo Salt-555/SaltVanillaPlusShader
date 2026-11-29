@@ -1,4 +1,4 @@
-# Halo Look 0.17.38
+# Halo Look 0.17.60
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -14,6 +14,8 @@ Written against `docs/shaders.md` and
 |---|---|---|
 | `[sky]` | `sky.wgsl` | vanilla's sky plus horizon scatter at a low sun, a deeper zenith, greyer in rain, stars and aurora at night |
 | `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]` |
+| `[weather]` | `weather.wgsl` | rain and snow streaks: sky-tinted, sun/moon-backlit, torch-warmed, brightening with the sky shell's lightning |
+| `[displacement]` | manifest + `material.wgsl` | SPBR height grid near the camera: the engine remeshes the face, `displacement()` supplies per-texel depth; gated by the Surface geometry option |
 | `[material]` | `material.wgsl` | LabPBR normals and specular, coloured block light, and water: a traveling dispersive swell with breathing modulation (hand-unrolled, frame-constant terms read from the wave clock), scrolled ripple maps, the vanilla flow-boil overlay close in, depth absorption, foam, planar mirror, distance-scaled glitter |
 | `[shadow]` | manifest | 1024 map over 64 blocks, player-selectable resolution and distance |
 | `[frame]` | manifest | fog = "pack": the pack mixes fog itself — vanilla's law verbatim above the surface, its own underwater (murk-scaled haze CEILING (~half haze at default), exponential, never opaque, into a lifted teal target; entities/particles still ride the engine's 96-block water fog) |
@@ -33,6 +35,7 @@ Written against `docs/shaders.md` and
 | `[[post]]` | `post/composite.wgsl` | shade and shafts upsampled with 4-tap joint-bilateral depth filters (linear distance in A), bloom add, ground fog with a shadow verdict, aerial perspective, time-of-day grade, vignette, edge-directed smoothing by `textureLoad`; mirrors the producers' blackout gates so black targets are never read |
 | `[[tonemap]]` | `tonemap.wgsl` | the ACES filmic fit or AgX (option), last |
 | shared | `common.wgsl` | luma, Fresnel, specular, normal mapping, world reconstruction, sky gradient, integer value noise, the wave-clock tables, the shaft lobe constants |
+| `[[lights]]` | manifest | the colored block light's hues: seven color groups mapped to named blocks (torch, soul, redstone, lava/fire, glowstone, sea-lantern, amethyst) |
 | `[[textures]]` | `textures/ripple_a.png`, `ripple_b.png` | tileable capillary normal maps (generated band-limited, seamless by construction) |
 
 ## Water
@@ -163,10 +166,15 @@ square is drawn again each frame).
   destroyed at the write, silently: the shade_buf bilateral upsample ran on a
   constant-1.0 depth channel for three versions before the 0.17.21 review fleet
   caught it. Pack the channel, declare the resource.
-- `frame.time` wraps to 0 every hour (Frame table). Sines of it are continuous
-  across the wrap; anything LINEAR in it (a travel phase, a texture scroll)
-  teleports its whole accumulated phase in one frame, once an hour, everywhere at
-  once. Linear water phases ride the monotonic clock in wave_clock slot 29.
+- `frame.time` wraps to 0 every hour (Frame table). EVERYTHING riding it moves
+  in one frame at the wrap: a term LINEAR in it (a travel phase, a texture scroll)
+  teleports its whole accumulated phase; a SINE of it re-rolls its phase (the
+  three-octave sea's life envelope rode a sine of frame.time and jumped the whole
+  sea ~70% in one frame, once an hour, until 0.17.56 put it on the monotonic
+  clock — the sine was quieter than the linear term, not safe). All water time
+  rides the monotonic clock in wave_clock slot 29; only bounded patterns with
+  nothing amplitude- or geometry-riding them (puddle rings, film grain) may ride
+  frame.time directly.
 - Merging bloom bright and blur into one pass measured 0.217 ms against 0.133 ms for the
   pair: the tap blur reads a small cache-resident target, while each merged tap re-reads
   the full-size `scene_color` with bilinear filtering. Fewer passes is not fewer fetches.
@@ -198,7 +206,7 @@ square is drawn again each frame).
 ## Build, check, install
 
     horizon-shader check .
-    horizon-shader pack .          # writes halo_look-0.17.12.hshader
+    horizon-shader pack .          # writes halo_look-<version>.hshader
 
 Copy the folder or the `.hshader` into `shaderpacks/` beside `options.txt`.
 `HORIZON_SHADER_PACK=halo_look` forces it for development. A saved pack is re-checked twice a

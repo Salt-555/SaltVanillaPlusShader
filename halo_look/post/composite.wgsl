@@ -12,7 +12,7 @@ override ground_fog: f32 = 0.45;
 override fog_line: f32 = 100.0;
 override aerial_haze: f32 = 0.25;
 override god_rays: f32 = 0.45;
-// Declared to MIRROR the writers' blackout gates (0.17.22 review): a producer
+// Declared to MIRROR the writers' blackout gates: a producer
 // that early-outs to black must not buy a full-res read of its black. Defaults
 // match the manifest exactly, as everywhere.
 override bloom: f32 = 0.4;
@@ -93,10 +93,10 @@ fn post(input: PostInput) -> vec4<f32> {
     // Depth-guided 4-tap joint-bilateral upsample of half-res shade_buf: keeps
     // shadows and Contact AO razor-crisp on 90-degree block corners and silhouettes.
     // Sky pixels (!has_fpos) are always unshaded (1,1,1), so skip all 4 loads on sky.
-    // The filter's depth channel is REAL since 0.17.22: shade_buf became a kept
-    // [[resource]], which is what makes the engine run the alpha-preserving entry
-    // (stages.rs POST_ENTRIES_KEPT); as a plain output its alpha arrived 1.0 and
-    // the Lorentz weights cancelled to plain bilinear (review fleet verdict).
+    // The filter's depth channel is REAL: shade_buf is a kept [[resource]],
+    // which is what makes the engine run the alpha-preserving entry (stages.rs
+    // POST_ENTRIES_KEPT); on a plain output the alpha arrives 1.0 and the
+    // Lorentz weights cancel to plain bilinear.
     // Where the producer early-outs to (1,1,1) — shadows off AND contact shading
     // off — a multiply by 1 is a no-op, so skip the loads (mirrors shade.wgsl's
     // do_shadow || do_ao condition exactly).
@@ -143,7 +143,7 @@ fn post(input: PostInput) -> vec4<f32> {
     // The gate mirrors rays_accum.wgsl:37-39's blackout set (conservatively: the
     // march's marginal |sun.y| <= 0.02 band stays lit here — correctness first,
     // that sliver is a few seconds at dawn and dusk); where the writer runs black,
-    // don't upsample black (0.17.22 review).
+    // don't upsample black.
     let sun_r = frame.sun_direction;
     let moon_r = frame.moon_direction;
     let rays_live = god_rays > 0.001 && frame.has_shadow == 1u
@@ -185,9 +185,9 @@ fn post(input: PostInput) -> vec4<f32> {
     // owner's standing "no day fog" rule). By NIGHT it carries what the air scatters
     // (sky along the ray, gated on sun elevation) plus silver where it faces the
     // moon — night fog that glows on its own is the wallpaper look; one that is
-    // black on black over a lake is invisible (0.17.24/25 lessons, both mine).
+    // black on black over a lake is invisible (0.17.24/25 lessons).
     // Overworld only, and not from inside water: "below the fog line" is true of
-    // every cave and mineshaft, and the Nether's sun does not exist (0.17.22 review).
+    // every cave and mineshaft, and the Nether's sun does not exist.
     if ground_fog > 0.0 && has_fpos && frame.dimension == 0 && frame.eye_in == 0u {
         let wy = frame.camera_position.y + fpos.y;
         // Depth under translucent water is the lakebed, and translucent
@@ -214,85 +214,80 @@ fn post(input: PostInput) -> vec4<f32> {
             // own skylight (the material stage's set_surface data, the same
             // sky_part shade.wgsl weights sun-shadow by). One conditional
             // load, and only for fog candidates; surfaceless pixels (water)
-            // are open sky by definition and read a constant 1.0 — the 0.17.25
-            // select keyed on PLANE proximity, which failed every lake outside
-            // the engine's near-camera plane scan (owner: "no fog at night").
+            // are open sky by definition and read a constant 1.0 (a key on PLANE
+            // proximity fails every lake outside the engine's near-camera plane
+            // scan — the whole feature dies as "no fog at night").
             let sky_s = surface_at(ctr);
             let sky_w = select(
                 smoothstep(0.02, 0.15, clamp(sky_s.data, 0.0, 1.0)),
                 1.0, !sky_s.present);
             if sky_w > 0.0 {
-            // Grade and fog cool slower (2.0) than stars and shafts arrive
-            // (sky and god_rays use 2.4): dusk keeps a warm beat before the silver.
-            let sun0 = frame.sun_direction;
-            let night0 = clamp(-sun0.y * 2.0, 0.0, 1.0);
-            // Height band rides the EFFECTIVE level: over water the lakebed
-            // depth would deepen the band by the water's own depth (a 4-deep
-            // lake reads 4 blocks below its surface), so the plane sets it.
-            let h = 1.0 - exp(-max(fog_line - wy_eff, 0.0) * 0.22);
-            let f = (1.0 - exp(-fdist * 0.016 * ground_fog
-                               * (0.35 + 0.65 * night0))) * h;
-            // The noise field rides WORLD xz (camera_position + camera-relative
-            // fpos, the pack-wide law at material.wgsl's water and puddles): as
-            // fpos.xz alone the mist crawled with the player (0.17.22 review).
-            let n = vnoise((fpos.xz + frame.camera_position.xz) * 0.045
-                           + vec2<f32>(frame.time * 0.020, -frame.time * 0.013));
-            // The silver must be EARNED: one shadow-map verdict for this fog
-            // point, so mist glowing moonward behind a treeline dims to its
-            // leaked fraction instead of shining through the trees. The moon is
-            // the night caster, so the verdict and the lobe share a light. Same
-            // texel bias and past-edge honesty law as the march in god_rays.wgsl:
-            // this verdict sits on a surface, so past the map's square it fades
-            // to true shadow (the 0.30 aerial floor belongs to sky rays only).
-            // The near-duplicate is forced: shared files compile into every
-            // stage, and the sky, vertex, weather and tonemap preludes carry
-            // no shadow bindings.
-            var moonlit = 0.0;
-            // Daytime (night0 == 0) makes the lobe exactly +0.0, so it is
-            // skipped rather than added — and the cosine comes from the
-            // fdist already in hand instead of a second normalize (0.16.42).
-            if night0 > 0.0 {
-                moonlit = pow(max(dot(fpos, frame.moon_direction) / fdist, 0.0), 5.0) * night0;
-            }
-            if night0 > 0.05 && moonlit > 0.0 && frame.has_shadow == 1u {
-                let texel = max(frame.shadow_center_texel, 0.01);
-                let sp = shadow_position(fpos + frame.light_direction * (texel * 1.5));
-                var lit = textureSampleCompareLevel(shadow_map, shadow_sampler,
-                    clamp(sp.xy, vec2<f32>(0.002, 0.002), vec2<f32>(0.998, 0.998)), sp.z);
-                let d = max(abs(fpos.x), abs(fpos.z));
-                let past = smoothstep(1.0, 1.35, d / max(frame.shadow_distance, 1.0));
-                lit = mix(lit, 0.0, past);   // surface past the square: true shadow
-                moonlit *= mix(0.12, 1.0, lit);
-            }
-            let dens = clamp(f * (0.55 + 0.45 * n) + f * moonlit * 0.55, 0.0, 0.90) * sky_w;
-            // VEIL COLOR: the pre-water law, restored verbatim from 0.17.23 on
-            // the owner's call ("review how it worked before the water change").
-            // The additive blue term is what made mist legible on ANY surface at
-            // night — constant, so black water included a floor it could lift.
-            // The 0.17.24-26 replacement (sky_gradient carrying the veil) was the
-            // inverted engine: the sky gradient is bright only while the sun is
-            // up — the exact hours the owner forbids fog — and near-black at
-            // night, so land fog vanished and only day haze remained to complain
-            // about. Never let the sky carry the veil.
-            // Water accommodation is this floor only: a night airglow constant
-            // (zero by day via veil_gate) so the veil keeps luminance where the
-            // surface beneath it is black. veil_gate rides SUN ELEVATION, not
-            // night0 — night0's slow ramp dimmed the whole dusk band (0.17.25).
-            let veil_gate = 1.0 - smoothstep(-0.20, 0.02, sun0.y);
-            c = mix(c, c * 0.75
-                       + vec3<f32>(0.016, 0.020, 0.032) * (0.3 + 0.7 * night0)
-                       + vec3<f32>(0.055, 0.075, 0.13) * moonlit
-                       + veil_gate * vec3<f32>(0.028, 0.036, 0.058), dens);
+                // Grade and fog cool slower (2.0) than stars and shafts arrive
+                // (sky and god_rays use 2.4): dusk keeps a warm beat before the silver.
+                let sun0 = frame.sun_direction;
+                let night0 = clamp(-sun0.y * 2.0, 0.0, 1.0);
+                // Height band rides the EFFECTIVE level: over water the lakebed
+                // depth would deepen the band by the water's own depth (a 4-deep
+                // lake reads 4 blocks below its surface), so the plane sets it.
+                let h = 1.0 - exp(-max(fog_line - wy_eff, 0.0) * 0.22);
+                let f = (1.0 - exp(-fdist * 0.016 * ground_fog
+                                   * (0.35 + 0.65 * night0))) * h;
+                // The noise field rides WORLD xz (camera_position + camera-relative
+                // fpos, the pack-wide law at material.wgsl's water and puddles): as
+                // fpos.xz alone the mist crawls with the player.
+                let n = vnoise((fpos.xz + frame.camera_position.xz) * 0.045
+                               + vec2<f32>(frame.time * 0.020, -frame.time * 0.013));
+                // The silver must be EARNED: one shadow-map verdict for this fog
+                // point, so mist glowing moonward behind a treeline dims to its
+                // leaked fraction instead of shining through the trees. The moon is
+                // the night caster, so the verdict and the lobe share a light. Same
+                // texel bias and past-edge honesty law as the march in god_rays.wgsl:
+                // this verdict sits on a surface, so past the map's square it fades
+                // to true shadow (the 0.30 aerial floor belongs to sky rays only).
+                // The near-duplicate is forced: shared files compile into every
+                // stage, and the sky, vertex, weather and tonemap preludes carry
+                // no shadow bindings.
+                var moonlit = 0.0;
+                // Daytime (night0 == 0) makes the lobe exactly +0.0, so it is
+                // skipped rather than added — and the cosine comes from the
+                // fdist already in hand instead of a second normalize (0.16.42).
+                if night0 > 0.0 {
+                    moonlit = pow(max(dot(fpos, frame.moon_direction) / fdist, 0.0), 5.0) * night0;
+                }
+                if night0 > 0.05 && moonlit > 0.0 && frame.has_shadow == 1u {
+                    let texel = max(frame.shadow_center_texel, 0.01);
+                    let sp = shadow_position(fpos + frame.light_direction * (texel * 1.5));
+                    var lit = textureSampleCompareLevel(shadow_map, shadow_sampler,
+                        clamp(sp.xy, vec2<f32>(0.002, 0.002), vec2<f32>(0.998, 0.998)), sp.z);
+                    let d = max(abs(fpos.x), abs(fpos.z));
+                    let past = smoothstep(1.0, 1.35, d / max(frame.shadow_distance, 1.0));
+                    lit = mix(lit, 0.0, past);   // surface past the square: true shadow
+                    moonlit *= mix(0.12, 1.0, lit);
+                }
+                let dens = clamp(f * (0.55 + 0.45 * n) + f * moonlit * 0.55, 0.0, 0.90) * sky_w;
+                // VEIL COLOR (owner law): the constant additive blue term is what
+                // makes mist legible on ANY surface at night — constant, so even
+                // black water has a floor it can lift. NEVER let the sky carry the
+                // veil: the sky gradient is bright exactly during the hours the
+                // owner forbids fog and near-black at night, so a sky-carried veil
+                // is day haze with the fog inverted.
+                // Water accommodation is this floor only: a night airglow constant
+                // (zero by day via veil_gate) so the veil keeps luminance where the
+                // surface beneath it is black. veil_gate rides SUN ELEVATION, not
+                // night0: night0's slow ramp dims the whole dusk band with it.
+                let veil_gate = 1.0 - smoothstep(-0.20, 0.02, sun0.y);
+                c = mix(c, c * 0.75
+                           + vec3<f32>(0.016, 0.020, 0.032) * (0.3 + 0.7 * night0)
+                           + vec3<f32>(0.055, 0.075, 0.13) * moonlit
+                           + veil_gate * vec3<f32>(0.028, 0.036, 0.058), dens);
             }
         }
     }
 
-
-
     // Aerial perspective: sun-tinted atmospheric scattering over distant terrain
     // past 28 blocks so far mountain ridges and forests fade naturally into the sky.
     // Overworld air only: underwater the absorption and the engine's water fog own
-    // the distance, and the other dimensions have no sun to scatter (0.17.22 review).
+    // the distance, and the other dimensions have no sun to scatter.
     if aerial_haze > 0.001 && has_fpos && fdist > 28.0
         && frame.dimension == 0 && frame.eye_in == 0u {
         let ray = fpos / max(fdist, 1e-4);
@@ -353,7 +348,7 @@ fn post(input: PostInput) -> vec4<f32> {
         let d = length(input.uv - vec2<f32>(0.5));
         let v = smoothstep(0.42, 0.92, d);
         // smoothstep clamps to 0 inside a 0.42-radius ellipse (~55% of the
-        // frame), and at v == 0 the body below is the exact identity (0.16.42).
+        // frame), and at v == 0 the body below is the exact identity.
         if v > 0.0 {
             c *= 1.0 - v * 0.24;
             // the darkened edge runs a hair cold: reads as lens glass, not as dirt on a screen

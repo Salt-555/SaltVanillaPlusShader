@@ -8,21 +8,21 @@ override shadow_softness: f32 = 0.0;
 override contact_ao: f32 = 0.5;
 
 // One contact-AO ring tap for the hand-unrolled ring (see the call sites): a
-// neighbour's depth load and its occlusion contribution. 0.0 is exactly what the
-// old loop's skipped branches added (0.16.42).
+// neighbour's depth load and its occlusion contribution; a skipped tap
+// contributes exactly 0.0.
 fn ao_tap(uv: vec2<f32>, ring: vec2<f32>, dsize: vec2<f32>,
           pos: vec3<f32>, normal: vec3<f32>, bearing: vec2<f32>,
           depth: f32, away: f32) -> f32 {
     let suv = uv + bearing * ring;
     // Index-domain clamp, the pack-wide convention: a rail-riding tap reads the
-    // edge texel instead of stepping one past the last one (0.16.43).
+    // edge texel instead of stepping one past the last one.
     let sidx = clamp(vec2<i32>(suv * dsize), vec2<i32>(0, 0), vec2<i32>(dsize) - vec2<i32>(1, 1));
     let sd = textureLoad(scene_depth, sidx, 0);
     // Reverse-Z fast reject: sky (sd == 0) or a background neighbor failing
     // sd >= 0.65*depth (with away > 4) sits at least ~1.4 blocks behind pos —
     // outside Contact AO's 1.2-block radius, so it cannot occlude; skips the
-    // 4x4 view_position() unproject. (1.4, not 2.15: the old figure divided by
-    // depth wrongly at the boundary; the reject stands on radius 1.2 < 1.4.)
+    // 4x4 view_position() unproject. (The margin stands on the radius bound
+    // 1.2 < 1.4; re-derive it before touching 0.65 or 4.)
     if sd == 0.0 || (away > 4.0 && sd < depth * 0.65) {
         return 0.0;
     }
@@ -101,7 +101,7 @@ fn post(input: PostInput) -> vec4<f32> {
                 if trans_lit < 0.5 {
                     let dim = vec2<f32>(textureDimensions(shadow_color));
                     // Same index-domain clamp as ao_tap: the fade band lets p.xy
-                    // reach the map's rails (0.16.43).
+                    // reach the map's rails.
                     let cidx = clamp(vec2<i32>(p.xy * dim), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
                     let sc = textureLoad(shadow_color, cidx, 0);
                     shade *= mix(vec3<f32>(1.0), sc.rgb, clamp(sc.a, 0.0, 1.0) * strength);
