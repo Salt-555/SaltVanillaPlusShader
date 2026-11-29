@@ -25,13 +25,6 @@ override shadow_softness: f32 = 0.0;
 override ore_glow: f32 = 0.5;
 
 
-// Constant amplitude-over-wavelength. GPU Gems keeps A/L fixed because "the surface
-// orientation is dominated by waves with greater ratios of amplitude to wavelength", so
-// every train contributes equally to the normal instead of one frequency rowing the surface.
-// The height term per train rides SLOPE_AMP / WF_K[i] pre-divided: the literals in
-// wave_field are the exact f32 quotients, so the per-train runtime divide is gone
-// without a rounding moving.
-const SLOPE_AMP: f32 = 0.022;
 
 // The ripple layers' two fixed bearings off the live heading, as exact f32 angle constants
 // for the addition formulas in the water branch (cos(h+0.35), sin(h+0.35), cos(h-0.55),
@@ -41,93 +34,152 @@ const SIN35: f32 = 0.34289780259132385;
 const COS55: f32 = 0.8525245189666748;
 const SIN55: f32 = 0.5226872563362122;
 
-// The sea's shape: a sampled directional spectrum, seven trains of it (the tables and the
-// spectrum's contract live in common.wgsl). Local to the water branch, which is its only
-// caller, and HAND-UNROLLED on purpose: every table read takes a literal index, which folds
-// the private-array reads to immediates (docs/api/shaders-reference-0.2.md, Tables: a
-// constant index avoids the spill store) while the accumulation keeps the loop's exact
-// train order, so every sum is the same sequence of adds. The frame-constant terms — the
-// life envelope, the travel angle, the breathing sway — arrive precomputed from the
-// [[before_world]] wave clock: env = wave_clock[i], travel = wave_clock[7u+i], sway =
-// wave_clock[14u+i] (see pre/wave_clock.wgsl for the layout and the exact arithmetic).
-// q is the domain-warped world xz; ch/sh are cos/sin of the live wind heading, applied to
-// the whole fan at once. Returns vec4(slope.x, slope.y, curvature, height proxy).
-// Analytic 1D curvature per train (Dupuy & Poulin, I3D 2012) rides the existing sin/cos
-// in .z for physically grounded whitecaps at ~2 FMAs per train.
-// Shore coupling: adding the water's depth to the long trains' phase slides their crests
-// along the depth contours (equal depth = equal phase) — the cheap form of wave refraction:
-// real swell turns to run parallel to the shore and shortens as it shallows.
-fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
-    let u = q.x * ch + q.y * sh;
-    let v = q.y * ch - q.x * sh;
-    // Aperiodic patches of calm and rough.
-    let group = 0.70 + 0.30 * vnoise(q * 0.022 + vec2<f32>(frame.time * 0.010, -frame.time * 0.008));
-    var acc = vec3<f32>(0.0);
-    var curv = 0.0;
-    let ph0 = WF_K[0u] * (u * WF_CC[0u] + v * WF_CS[0u]) - wave_clock[7u + 0u] - wave_clock[14u + 0u] + WF_SHORE[0u] * shore_phase;
-    let sn0 = sin(ph0);
-    let cs0 = cos(ph0);
-    let en0 = wave_clock[0u];
-    let sl0 = -(sn0 + WF_STEEP[0u] * 2.0 * sn0 * cs0) * SLOPE_AMP * en0;
-    curv += WF_K[0u] * (cs0 + WF_STEEP[0u] * 2.0 * (cs0 * cs0 - sn0 * sn0)) * SLOPE_AMP * en0;
-    acc += vec3<f32>((ch * WF_CC[0u] - sh * WF_CS[0u]) * sl0,
-                     (sh * WF_CC[0u] + ch * WF_CS[0u]) * sl0,
-                     sn0 * 0.09053497761487961 * en0);
-    let ph1 = WF_K[1u] * (u * WF_CC[1u] + v * WF_CS[1u]) - wave_clock[7u + 1u] - wave_clock[14u + 1u] + WF_SHORE[1u] * shore_phase;
-    let sn1 = sin(ph1);
-    let cs1 = cos(ph1);
-    let en1 = wave_clock[1u];
-    let sl1 = -(sn1 + WF_STEEP[1u] * 2.0 * sn1 * cs1) * SLOPE_AMP * en1;
-    curv += WF_K[1u] * (cs1 + WF_STEEP[1u] * 2.0 * (cs1 * cs1 - sn1 * sn1)) * SLOPE_AMP * en1;
-    acc += vec3<f32>((ch * WF_CC[1u] - sh * WF_CS[1u]) * sl1,
-                     (sh * WF_CC[1u] + ch * WF_CS[1u]) * sl1,
-                     sn1 * 0.06874334067106247 * en1);
-    let ph2 = WF_K[2u] * (u * WF_CC[2u] + v * WF_CS[2u]) - wave_clock[7u + 2u] - wave_clock[14u + 2u] + WF_SHORE[2u] * shore_phase;
-    let sn2 = sin(ph2);
-    let cs2 = cos(ph2);
-    let en2 = wave_clock[2u];
-    let sl2 = -(sn2 + WF_STEEP[2u] * 2.0 * sn2 * cs2) * SLOPE_AMP * en2;
-    curv += WF_K[2u] * (cs2 + WF_STEEP[2u] * 2.0 * (cs2 * cs2 - sn2 * sn2)) * SLOPE_AMP * en2;
-    acc += vec3<f32>((ch * WF_CC[2u] - sh * WF_CS[2u]) * sl2,
-                     (sh * WF_CC[2u] + ch * WF_CS[2u]) * sl2,
-                     sn2 * 0.052196916192770004 * en2);
-    let ph3 = WF_K[3u] * (u * WF_CC[3u] + v * WF_CS[3u]) - wave_clock[7u + 3u] - wave_clock[14u + 3u] + WF_SHORE[3u] * shore_phase;
-    let sn3 = sin(ph3);
-    let cs3 = cos(ph3);
-    let en3 = wave_clock[3u];
-    let sl3 = -(sn3 + WF_STEEP[3u] * 2.0 * sn3 * cs3) * SLOPE_AMP * en3;
-    curv += WF_K[3u] * (cs3 + WF_STEEP[3u] * 2.0 * (cs3 * cs3 - sn3 * sn3)) * SLOPE_AMP * en3;
-    acc += vec3<f32>((ch * WF_CC[3u] - sh * WF_CS[3u]) * sl3,
-                     (sh * WF_CC[3u] + ch * WF_CS[3u]) * sl3,
-                     sn3 * 0.03963319584727287 * en3);
-    let ph4 = WF_K[4u] * (u * WF_CC[4u] + v * WF_CS[4u]) - wave_clock[7u + 4u] - wave_clock[14u + 4u] + WF_SHORE[4u] * shore_phase;
-    let sn4 = sin(ph4);
-    let cs4 = cos(ph4);
-    let en4 = wave_clock[4u];
-    let sl4 = -(sn4 + WF_STEEP[4u] * 2.0 * sn4 * cs4) * SLOPE_AMP * en4;
-    curv += WF_K[4u] * (cs4 + WF_STEEP[4u] * 2.0 * (cs4 * cs4 - sn4 * sn4)) * SLOPE_AMP * en4;
-    acc += vec3<f32>((ch * WF_CC[4u] - sh * WF_CS[4u]) * sl4,
-                     (sh * WF_CC[4u] + ch * WF_CS[4u]) * sl4,
-                     sn4 * 0.030093543231487274 * en4);
-    let ph5 = WF_K[5u] * (u * WF_CC[5u] + v * WF_CS[5u]) - wave_clock[7u + 5u] - wave_clock[14u + 5u] + WF_SHORE[5u] * shore_phase;
-    let sn5 = sin(ph5);
-    let cs5 = cos(ph5);
-    let en5 = wave_clock[5u];
-    let sl5 = -(sn5 + WF_STEEP[5u] * 2.0 * sn5 * cs5) * SLOPE_AMP * en5;
-    curv += WF_K[5u] * (cs5 + WF_STEEP[5u] * 2.0 * (cs5 * cs5 - sn5 * sn5)) * SLOPE_AMP * en5;
-    acc += vec3<f32>((ch * WF_CC[5u] - sh * WF_CS[5u]) * sl5,
-                     (sh * WF_CC[5u] + ch * WF_CS[5u]) * sl5,
-                     sn5 * 0.022850070148706436 * en5);
-    let ph6 = WF_K[6u] * (u * WF_CC[6u] + v * WF_CS[6u]) - wave_clock[7u + 6u] - wave_clock[14u + 6u] + WF_SHORE[6u] * shore_phase;
-    let sn6 = sin(ph6);
-    let cs6 = cos(ph6);
-    let en6 = wave_clock[6u];
-    let sl6 = -(sn6 + WF_STEEP[6u] * 2.0 * sn6 * cs6) * SLOPE_AMP * en6;
-    curv += WF_K[6u] * (cs6 + WF_STEEP[6u] * 2.0 * (cs6 * cs6 - sn6 * sn6)) * SLOPE_AMP * en6;
-    acc += vec3<f32>((ch * WF_CC[6u] - sh * WF_CS[6u]) * sl6,
-                     (sh * WF_CC[6u] + ch * WF_CS[6u]) * sl6,
-                     sn6 * 0.0173500906676054 * en6);
-    return vec4<f32>(acc.x, acc.y, curv, acc.z) * group;
+// The sea's shape: three octaves of aperiodic lattice noise, not a sum of tones —
+// one long swell (~45-block), a wind-sea mid-band (~15-block, added 0.17.55 to
+// close the spectral hole that made the two-octave field read as glass with
+// ripples at distance), and one chop (~7-block), the fine end left to the
+// ripple layers. The octave-count is a cost law, not a beauty law: what killed
+// banding was noise's aperiodicity, and well-spaced octaves keep it.
+// A finite sum of periodic trains interferes — with itself across the view and with
+// the pixel grid — and the beat pattern is the banding; nothing in a tone model can
+// stop a train when its crests turn out finer than a pixel. A broadband field has
+// no beats to draw, and every octave here switches itself off as its lattice cell
+// projects too small ALONG ITS OWN BEARING for the pixel to resolve (the
+// directional footprint cull in wave_field: a pixel at grazing view is a long thin
+// parallelogram, and each octave is measured against its share of it): the far sea
+// loses the fine octaves instead of aliasing them — a cheaper horizon, not a
+// shimmering one.
+// Each octave has its own fixed bearing off the live wind heading (angle addition
+// on exact f32 constants — the sea runs, it does not boil), a lattice spacing from
+// a geometric wavenumber cascade (~45-block swell down to ~2.8-block chop), a
+// scroll along its own bearing on deep-water dispersion (omega = sqrt(1.74 k)/
+// sqrt(S2), the squeeze-corrected celerity — see WF_OMEGA in common.wgsl; the
+// frame-constant folds ride the clock's monotonic tm, never frame.time, which wraps
+// hourly — nothing linear in time may touch that name here), a life envelope and a
+// travel sway, both from pre/wave_clock.wgsl as before. Depth enters only as a
+// pattern-slide of the swell octave along the depth contours (equal depth
+// = equal pattern — the shore-coupling law, kept); the far sea's floor depth comes
+// from LOD-quantized geometry, so that slide fades out by 70 blocks rather than
+// drawing a chunk or LOD seam as a crest jump.
+// HEIGHT, GRADIENT AND LAPLACIAN COME OUT OF THE SAME PASS: vgrad() returns the
+// quintic lattice noise's own analytic derivatives off the same four corner
+// hashes, so the normal slope (-grad h), crest curvature (-Laplacian, the foam
+// and sparkle carrier) and the height itself (crest transmission) cost ONE noise
+// stack per octave — not three height probes as at 0.17.30, whose finite
+// differences tripled the water bill for numbers vgrad hands over for free. The
+// kernel is the quintic smootherstep specifically so the Laplacian is C0 across
+// cell bounds (see common.wgsl); amplitude, curvature and height factors were
+// re-solved in numpy f32 (sea_cal2 replica of THIS code) to reproduce the old
+// seven-train sea's response fractions: P(crest>0), P(foam-crest>0),
+// P(crest-glow past the clamp knee) and slope RMS. Crest and foam needed the
+// same factor to 1% — the two thresholds agree because the field, not the
+// sampling, owns the response.
+// The octave tables are var<private> (runtime-indexed reads — the API doc's
+// const-array spill warning).
+var<private> OCT_K : array<f32, 3> = array<f32, 3>(
+    0.14000000059604645, 0.9169999957084656, 0.41999998688697815);
+var<private> OCT_A : array<f32, 3> = array<f32, 3>(
+    1.7651447057724, 0.6178006529808044, 0.8825723528862);
+    // sea_cal5 refit: storm-leaning slopes (RMS 2.35x the 0.17.35 lake state)
+    // plus a 15-block mid-band (k=0.42) closing the spectral hole between swell
+    // and chop that read as "glass with ripples" at distance (critic round).
+// Bearing offsets from the live heading, as exact f32 cos/sin pairs (angle
+// addition in wave_field beats seven live sin/cos per pixel).
+var<private> OCT_COS : array<f32, 3> = array<f32, 3>(
+    0.9915618896484375, 0.7518057227134705, 0.9130889177322388);
+var<private> OCT_SIN : array<f32, 3> = array<f32, 3>(
+    0.12963414192199707, 0.6593847274780273, 0.4077604413032532);
+var<private> OCT_SHORE : array<f32, 3> = array<f32, 3>(
+    1.0, 0.0, 0.0);   // 1: this octave's pattern rides the bed
+// Wind elongation: real wind-sea crests run longer ALONG the wind than across it.
+// Each octave's lattice frame is squeezed by S2 along-wind and stretched by S2
+// cross-wind (fa = f/S2, fc = f*S2: the geometric mean stays f, so slope ENERGY is
+// invariant and only SHAPE changes — parallel swell lines, mildly stretched chop).
+var<private> OCT_S2 : array<f32, 3> = array<f32, 3>(
+    1.3784048557281494, 1.1618950366973877, 1.2449899911880493);
+    // sqrt of lambda ratio 1.9 / 1.35 / 1.55
+
+const INV_TAU: f32 = 0.15915493667125702;      // 1/(2 pi): radians of travel -> lattice cells
+
+// e1, e2 = the pixel's world-space edge vectors at q (dpdx/dpdy of the warped
+// sample position, blocks per pixel), computed by the caller. They span the
+// pixel's footprint parallelogram; every octave measures its own directional
+// Nyquist against it. Returns vec4(slope.x, slope.y, curvature, height) — the
+// same downstream contract as every earlier water version.
+fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32,
+              e1: vec2<f32>, e2: vec2<f32>) -> vec4<f32> {
+    // Aperiodic patches of calm and rough (shared by every octave, as before).
+    let tmw = wave_clock[29u];  // monotonic clock: a lattice translation linear in frame.time teleports once an hour (wave_clock header law)
+    let group = 0.70 + 0.30 * vnoise(q * 0.022 + vec2<f32>(ch, sh) * (tmw * 0.013));
+    const STOKES: f32 = 0.2;   // crest-sharpening warp strength (sea_cal6, 0.17.57)
+    var hgt = 0.0;
+    var gqx = 0.0;
+    var gqz = 0.0;
+    var lap = 0.0;
+    for (var i: u32 = 0u; i < 3u; i = i + 1u) {
+        let dx = ch * OCT_COS[i] - sh * OCT_SIN[i];
+        let dy = sh * OCT_COS[i] + ch * OCT_SIN[i];
+        let f = OCT_K[i] * INV_TAU;                       // cells per block (mean)
+        let fa = f / OCT_S2[i];              // cells per block ALONG-wind (the
+        let fc = f * OCT_S2[i];              // longer waves) and across (shorter)
+        // Directional Nyquist cull: this octave's lattice cell measured against
+        // the pixel's footprint SUPPORT ALONG THE OCTAVE'S BEARING (dx,dy) — the
+        // e1/e2 parallelogram's extent in that direction. At grazing view the
+        // pixel is long along the sightline: an octave bearing that way is truly
+        // more resolvable along the rows than the old worst-axis scalar allowed,
+        // while a cross-bearing octave compresses and retires first. (Diagonal
+        // bearings on square pixels cull up to 41% earlier than the scalar did —
+        // more honest support, a hair smoother far sea.)
+        let fd = abs(dx * e1.x + dy * e1.y) + abs(dx * e2.x + dy * e2.y);
+        let keep = 1.0 - smoothstep(0.25, 0.75, f * fd);
+        // TRAVEL arrives in radians (x INV_TAU -> cells); the breathing sway
+        // was redefined in common.wgsl as a lattice slide and is already cells.
+        let ph = wave_clock[7u + i] * INV_TAU - wave_clock[14u + i]
+               + OCT_SHORE[i] * shore_phase * INV_TAU;
+        // Gust bite (0.17.57): rough patches bite the chop OCTAVE several times
+        // harder than the swell (that is how gusts actually sort a spectrum);
+        // the renormalisers keep every octave's mean on the calibrated 0.85, so
+        // this moves WHERE roughness sits and never touches solved statistics.
+        let geff = select(select(group, sqrt(group) * 0.9231, i == 0u),
+                          group * group * 1.1644, i == 1u);
+        let amp = OCT_A[i] * wave_clock[i] * keep * geff;
+        if amp == 0.0 {
+            continue;
+        }
+        var lz: f32 = 0.0;
+        let n = vgrad(vec2<f32>((dx * q.x + dy * q.y) * fa + ph,
+                                (dy * q.x - dx * q.y) * fc), &lz);
+        // Second-order (Stokes-like) height warp h -> h + eps*h^2, chain-consistent:
+        // dH = (1+2 eps h) dh; the Laplacian gains the bound harmonic 2 eps |grad h|^2.
+        // Buys skewed crests (sharp tops, flat troughs) — the old field was symmetric,
+        // so foam peaked exactly where height peaked, by construction — and fills part
+        // of the swell-to-chop spectral gap with bound harmonics. Zero extra fetches:
+        // every term reuses this tap's own value, gradients and Laplacians.
+        let hh = n.x * amp;
+        let stw = 1.0 + 2.0 * STOKES * hh;
+        let gu = n.y * fa;
+        let gv = n.z * fc;
+        hgt = hgt + hh + STOKES * hh * hh;
+        // Pull the lattice gradient back to world axes through the squeeze: the
+        // lattice map is diag(fa,fc) after the bearing rotation; the chain rule's
+        // rows are (dx*fa, dy*fa) and (dy*fc, -dx*fc), written direct, no matrix.
+        gqx = gqx + stw * (dx * gu + dy * gv) * amp;
+        gqz = gqz + stw * (dy * gu - dx * gv) * amp;
+        // Anisotropic Laplacian: each axis's second derivative carries its OWN
+        // squeeze squared — curvature of the short cross-wind waves is the bigger
+        // physical term, and swell foam now comes from its cross-wind curvature.
+        // (d_hat,e_hat are orthonormal, so |grad h|^2 = amp^2 (gu^2 + gv^2) with
+        // no cross term — the bound harmonic of the warp above.)
+        lap = lap + stw * (n.w * fa * fa + lz * fc * fc) * amp
+                  + 2.0 * STOKES * (gu * gu + gv * gv) * amp * amp;
+    }
+    // -grad h tilts the normal (the convention every earlier sea shipped); the
+    // response factors 0.92074 / 0.1529919 are the sea_cal6 curvature and height
+    // calibrations for the ANISOTROPIC THREE-octave storm field with the Stokes warp (crest/foam
+    // solved jointly to 0.906/0.936 — their mean stands, the two share one
+    // field; coverage now runs HOTTER than the 0.17.35 sea by design:
+    // P(crest) 0.021, P(foam) 0.11, slope RMS 0.032 = 2.35x).
+    return vec4<f32>(-gqx, -gqz, -lap * 0.92074, hgt * 0.1529919);
 }
 
 // SPBR heights are geometry near the camera; the engine replaces the
@@ -137,6 +189,108 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32) -> vec4<f32> {
 // and the menu only.
 fn displacement(input: DisplacementInput) -> f32 {
     return (1.0 - input.height) * pbr_relief;
+}
+
+// [frame] fog = "pack" (0.17.36): the engine stopped fogging what our stages
+// draw and handed us vanilla_fog() to do it ourselves. Above the surface this
+// mixes vanilla's law EXACTLY as the engine did (its gamma-2.2 recipe from the
+// shader reference, per-fragment — the reference blesses the rounding). Under
+// the surface the law is ours. The engine's water fog ends at 96 blocks times a
+// thirty-second eyes-adjusting ramp that starts at a quarter of that — a fresh
+// dive sees 24 blocks and a patient one 96, into one flat navy: the opaque blue
+// wall. Our haze ends where the murk slider already tells us this water's own
+// absorption has lost the scene (the SAME slider the surface's Beer path rides,
+// so the view through the surface and the view under it agree), and its color
+// breathes: sunlit teal just under the ceiling, the biome's deep blue down the
+// shaft. Known seam: entities, particles and items are engine-drawn and keep
+// the engine's 96-block water fog — underwater creatures fade before the
+// terrain behind them does; unifying them means an entity stage we don't have.
+// The engine hands our material stage ZERO skylight for under-water surfaces
+// (measured by probe: the stored chunk light is 5-9, input.light.y arrives as
+// ~0.007 — 0.17.44). Every sun term the pack hangs on that channel — caustics,
+// sparkle, the mirror fetch gate, the water body, terrain ambient — switched
+// itself off the moment the camera dove, and only the blue fog was left painting.
+// This is the light the SURFACE is getting: sun elevation by day, vanilla's
+// moon floor of 4/15 at night, attenuated with depth from the water plane the
+// mirror already knows. Above the surface it tracks the engine's own value, so
+// every consumer that takes max(real, proxy) or (proxy - real) is self-gating:
+// zero change in air, real light restored under it.
+fn uw_sky(position: vec3<f32>) -> f32 {
+    // Gates (critic round, 0.17.52): the proxy exists ONLY because the engine
+    // zeroes sky light for surfaces under water — so it may only speak when the
+    // camera is actually submerged, in the overworld, and standing under a sky
+    // its own column can see. Without these it manufactured 0.24-0.80 of phantom
+    // daylight for sealed cave pools, Nether water and shaded terrain in air,
+    // voiding the sky-open law and every zero-skip that reads max() downstream.
+    if frame.dimension != 0 || frame.in_water <= 0.0 {
+        return 0.0;
+    }
+    // Sky access itself is UNMEASURABLE from a submerged frame: the engine
+    // zeroes the whole sky channel for the camera too (eye_light and
+    // eye_light_smooth both read 0.00 in an open pond at noon — probe 0.17.52h),
+    // so the critic's suggested eye_light gate would blackout every dive. The
+    // so the gates cannot distinguish a sealed cave pool from an open sea
+    // floor, and the depth floor below is where that ambiguity is paid: kept
+    // low (0.10) so sealed pools stay near dark and torches carry them, as in
+    // vanilla. The true fix is the engine exposing sky access (sea_level, or
+    // water_plane live under the camera) to packs — the parked engine ask.
+    let day = clamp(frame.sun_direction.y * 2.5, 0.0, 1.0);
+    // Water is not a window: the surface sheds part of what hits it. The
+    // physical interface loss is only ~0.94 (F0 0.02, small sky-dome tilt);
+    // 0.80 is the owner-calibrated blend of that with turbidity and whitecap
+    // scatter — a taste constant, stated as one (critic round note; the old
+    // comment said 0.55 and the code said 0.80).
+    let surface_light = (0.27 + 0.73 * day) * 0.80;
+    // The engine refuses to feed water_plane while the camera is under
+    // (game.rs: `water_plane: if title || underwater ... None` — the mirror
+    // itself is switched off down there; handing it to packs is a parked
+    // engine ask). Until then the surface is estimated from vanilla's sea
+    // level — right for every natural lake and ocean — and the 0.30 floor
+    // keeps invented depth from ever blacking out a cave pool the sky never
+    // reached anyway.
+    // Depth from the sea-level estimate, on a long knee to a LOW floor: below
+    // ~28 blocks the sky has told us all it knows, and what survives here is a
+    // dim read, not a lit scene. The same floor is the sealed-cave-pool leak
+    // (a cave at y20 gets ~0.06 of phantom sky at noon — dark in practice,
+    // zero is unmeasurable until the engine exposes sky access underwater);
+    // raising readability here raises that leak on the same dial. (The earlier
+    // 0.30 floor leaked 4x this; a hard height window was tried at 0.17.53 and
+    // blacked out legitimate deep-ocean floors — reverted the same hour.)
+    let depth = max(63.0 - (position.y + frame.camera_position.y), 0.0);
+    return surface_light * mix(1.0, 0.10, clamp(depth / 28.0, 0.0, 1.0));
+}
+
+fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
+    var f = vanilla_fog(position);
+    var tint = frame.fog_color;
+    if frame.in_water > 0.0 {
+        // Original blue restored (0.17.51, owner: vanilla's look is the look
+        // he wants): murk 1.0 -> 110 blocks to look through, close to vanilla's
+        // 96 with a little of the visibility win kept. Slider extremes 550
+        // (gin) to 44 (pea soup).
+        let end_d = clamp(110.0 / water_murk, 40.0, 550.0);
+        // NEVER fully blue (owner law, 0.17.37) — and readable (0.17.38): the
+        // haze approaches a CEILING, never a wall, and the ceiling is cut to
+        // about three quarters haze at default murk: the world keeps 25% of
+        // itself at range in gin water, 18% at default murk, 5% in pea soup.
+        // The approach is exponential, so no distance flips anything to flat
+        // color. (Real deep water occludes completely; this view outruns that
+        // on the owner's standing order.)
+        let cap = mix(0.75, 0.95, clamp((water_murk - 0.2) / 2.3, 0.0, 1.0));
+        let f_uw = cap * (1.0 - exp(-1.9 * length(position) / end_d));
+        // The frame eases in_water over a quarter-second: crossing the surface
+        // blends the two laws instead of snapping between them. (Blindness while
+        // submerged loses its closing-in wall — the water law owns the curve now.)
+        f = mix(f, f_uw, frame.in_water);
+        // The haze TARGET: the biome's own water-fog blue, exactly as vanilla
+        // paints it (0.17.51 owner order - "turn back on the blue, that's how
+        // vanilla looked"). The teal redesign is off; the sunlit-ceiling lift
+        // goes with it. What stays different from vanilla: the world UNDER the
+        // blue is lit (uw_sky), and the ceiling law keeps a ghost of shape in
+        // the far distance instead of a fully opaque wall.
+    }
+    return pow(mix(pow(color, vec3<f32>(1.0 / 2.2)), pow(tint, vec3<f32>(1.0 / 2.2)),
+                   vec3<f32>(f)), vec3<f32>(2.2));
 }
 
 fn material(input: MaterialInput) -> Surface {
@@ -167,7 +321,10 @@ fn material(input: MaterialInput) -> Surface {
         // shallows so waves lap up onto a shore instead of clipping through the bank
         let odims = vec2<i32>(textureDimensions(opaque_depth));
         let floor_depth = textureLoad(opaque_depth, clamp(vec2<i32>(input.screen * frame.resolution), vec2<i32>(0), odims - vec2<i32>(1)), 0);
-        var path = 4.0;                               // no floor in reach: treat it as deep
+        var path = 24.0;                              // no floor in reach: treat it as deep
+        // (was 4.0 — the comment said deep, the number meant a 4-block puddle:
+        // open ocean to the horizon rendered with shallow-water chop, bend and
+        // Beer depth. 24.0 is the same value a found floor clamps to.)
         var floor_pos = input.position;
         var has_floor = false;
         if floor_depth != 0.0 {
@@ -176,41 +333,53 @@ fn material(input: MaterialInput) -> Surface {
             has_floor = true;
         }
         let shallow = smoothstep(0.0, 1.2, path);
-        // The swells' shore phase: crests ride equal depth, so they wrap the lakebed's
-        // contours and crowd together as the bottom rises under them, which is what real
-        // swell does in its last hundred blocks before the beach.
-        let shore_phase = min(path, 24.0) * 0.55;
+        // The sea's shore coupling: the longest octaves' patterns slide along the depth
+        // contours, so crests wrap the lakebed and crowd as the bottom rises — what real
+        // swell does in its last stretch before the beach. It FADES OUT by 70 blocks:
+        // out there the depth buffer is LOD-quantized geometry, and a depth-keyed pattern
+        // slide steps at every chunk/LOD edge — a fixed-distance seam across the far sea.
+        let shore_phase = min(path, 24.0) * 0.55 * (1.0 - smoothstep(40.0, 70.0, dist));
 
         let detail = 1.0 / (1.0 + dist * 0.035);
         // One warp and one heading for everything: the swell field AND the ripple
         // textures ride the same wander and the same wind.
         var q = world.xz;
-        if wave_bend > 0.0 {
-            // A zero slider means zero: the branch deletes the warp's two noise looks;
-            // a multiply by 0 would leave them running.
-            q = q + wave_warp(world.xz, frame.time, wave_bend);
-        }
-        var field = vec4<f32>(0.0);
         var ch = 1.0;
         var sh = 0.0;
-        // The bearing is only consumed by the capillary rotation and the swell's
-        // directional shaping; with the waves slider at 0 and no detail layer
-        // left alive, nothing reads it (0.17.22 review).
-        // Chop depth weighting and the detail amplitude, computed up here because
-        // the bearing gate below needs to know whether the capillary layer lives.
-        let chop = mix(1.0, 0.30, smoothstep(1.5, 6.5, path));
-        let df_raw = detail * detail * detail * 1.15 * chop * min(water_waves, 1.0);
-        if water_waves > 0.0 || df_raw > 0.0 {
-            let heading = wind_heading(world.xz, frame.time);
+        // One heading for everything: the warp's gust steer, the octave field's
+        // bearings and the ripple rotation all read the same live wind, one vnoise
+        // (0.17.57: hoisted above the warp, which now sails downwind too). The
+        // bearing is consumed by the warp drift, the capillary rotation and the
+        // swell's directional shaping; with bend, waves and detail all at zero,
+        // nothing reads it.
+        if wave_bend > 0.0 || water_waves > 0.0 {
+            let heading = wind_heading(world.xz, wave_clock[29u]);
             ch = cos(heading);
             sh = sin(heading);
+            if wave_bend > 0.0 {
+                // A zero slider means zero: the branch deletes the warp's two noise looks;
+                // a multiply by 0 would leave them running.
+                q = q + wave_warp(world.xz, wave_clock[29u], wave_bend, vec2<f32>(ch, sh));
+            }
         }
+        // The pixel's edge vectors at the warped sample position: the octave
+        // field's directional Nyquist, and (worst-axis scalar) the sparkle grain's
+        // yardstick below. The warped q's own derivatives are the right ones —
+        // where the warp compresses the lattice, the cull tightens, for free.
+        let qe1 = dpdx(q);
+        let qe2 = dpdy(q);
+        let fq = max(length(qe1), length(qe2));
+        var field = vec4<f32>(0.0);
+        // Chop depth weighting and the detail amplitude. (0.17.57: the bearing
+        // moved up with the warp — one heading for everything now.)
+        let chop = mix(1.0, 0.30, smoothstep(1.5, 6.5, path));
+        let df_raw = detail * detail * detail * 1.15 * chop * min(water_waves, 1.0);
         if water_waves > 0.0 {
-            field = wave_field(q, shore_phase, ch, sh);
+            field = wave_field(q, shore_phase, ch, sh, qe1, qe2);
         }
         let slope = field.xy * water_waves * shallow;
         let curv = field.z * water_waves * shallow;
-        let crest_h = clamp(field.w * 3.0 * water_waves, 0.0, 1.0);
+        let crest_h = clamp(field.w * 3.0 * sqrt(water_waves) * shallow, 0.0, 1.0);
 
         // Capillary detail: two tileable ripple normal maps, rotated to the wind and
         // scrolling apart from each other, patch-mixed so neither tiles alone. They buy
@@ -238,19 +407,26 @@ fn material(input: MaterialInput) -> Surface {
             // Bearing offsets from the live heading by angle addition: the two layer skews
             // are constants, so the four extra sin/cos are pure waste. Exact f32 angle
             // constants below (module scope).
+            // Two-scale composition (the classic spectral split, zero extra fetches):
+            // the capillary layers are LOOKED UP displaced by the swell slope they ride,
+            // so chop crowds onto swell faces instead of floating on a flat plane.
+            let q_r = q + slope * 6.0;
             let ca = ch * COS35 - sh * SIN35;
             let sa = sh * COS35 + ch * SIN35;
-            let ua = (q.x * ca + q.y * sa) * 0.0781 + wave_clock[21u] + wave_clock[25u];   // /12.8 blocks
-            let va = (q.y * ca - q.x * sa) * 0.0781 + wave_clock[22u] + wave_clock[26u];
+            let ua = (q_r.x * ca + q_r.y * sa) * 0.0781 + wave_clock[21u] + wave_clock[25u];   // /12.8 blocks
+            let va = (q_r.y * ca - q_r.x * sa) * 0.0781 + wave_clock[22u] + wave_clock[26u];
             let na = textureSampleLevel(ripple_a, ripple_a_sampler, vec2<f32>(ua, va), 0.0).xyz * 2.0 - 1.0;
             let cb = ch * COS55 + sh * SIN55;
             let sb = sh * COS55 - ch * SIN55;
-            let ub = (q.x * cb + q.y * sb) * 0.1220 + wave_clock[23u] + wave_clock[27u];   // /8.2 blocks
-            let vb = (q.y * cb - q.x * sb) * 0.1220 + wave_clock[24u] + wave_clock[28u];
+            let ub = (q_r.x * cb + q_r.y * sb) * 0.1220 + wave_clock[23u] + wave_clock[27u];   // /8.2 blocks
+            let vb = (q_r.y * cb - q_r.x * sb) * 0.1220 + wave_clock[24u] + wave_clock[28u];
             let nb = textureSampleLevel(ripple_b, ripple_b_sampler, vec2<f32>(ub, vb), 0.0).xyz * 2.0 - 1.0;
-            let msrc = vnoise(q * 0.05 + vec2<f32>(frame.time * 0.03, -frame.time * 0.02));
+            let msrc = vnoise(q * 0.05 + vec2<f32>(wave_clock[29u] * 0.03, -wave_clock[29u] * 0.02));
             let nd = mix(na.xy, nb.xy, msrc);
-            slope_n = slope + vec2<f32>(ca * nd.x - sa * nd.y, sa * nd.x + ca * nd.y) * dfade;
+            // Two-scale AM (0.17.57): capillary ENERGY rides the swell faces too —
+            // the q_r crowd trick moves where they sit, this moves how hard they bite.
+            slope_n = slope + vec2<f32>(ca * nd.x - sa * nd.y, sa * nd.x + ca * nd.y)
+                      * (dfade * (1.0 + field.w * 1.5));
         }
         // The boil is vanilla's own, asked of the engine rather than rebuilt.
         // block_texture(input.uv) returns the water block's current animation frame at
@@ -374,20 +550,28 @@ fn material(input: MaterialInput) -> Surface {
         let ruv = clamp(input.screen + bend, vec2<f32>(0.002), vec2<f32>(0.998));
         let behind = textureLoad(opaque_color, vec2<i32>(ruv * frame.resolution), 0).rgb;
         // Beer-Lambert: red is absorbed first, so deep water goes blue-green on its own
-        let absorb = exp(-vec3<f32>(0.42, 0.16, 0.10) * path * water_murk);
+        // (0.17.57) the column under a crest is genuinely shallower than the one
+        // under its trough: path corrected by field.w brightens crest faces through
+        // the same law that already owns crest-vs-trough colour.
+        let absorb = exp(-vec3<f32>(0.42, 0.16, 0.10) * max(path - field.w * 1.8, 0.0) * water_murk);
         // vanilla interpolates light from block corners, which quilts a flat water surface.
         // Halve the chroma deviation, compress the corner-to-corner steps, and add a continuous
         // shade from the wave normal so the surface reads as one body rather than lit blocks.
         let lm = input.lightmap;
         let g = luma(lm);
-        let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9));
+        let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9))
+            + vec3<f32>(0.18, 0.32, 0.37) * max(uw_sky(input.position) - input.light.y, 0.0);
+        // The water's own sun system (caustics, glint, sparkle, the mirror
+        // weight and fetch gate) rides the surface light, not the engine's
+        // zeroed channel, so it survives the dive.
+        let lit_sky = max(input.light.y, uw_sky(input.position));
         let ndl = clamp(dot(nw, light_dir) * 0.5 + 0.5, 0.0, 1.0);
         // Shallow bottom caustics: dual-offset ridged fetch of ripple_a/b projected onto
         // the lakebed along the sun ray, gated by depth, sun elevation, skylight, and
         // sun_spec. Applied before Beer-Lambert absorption so deep caustics shift blue-green.
         var behind_lit = behind;
         let sun_el = clamp(frame.sun_direction.y * 5.0, 0.0, 1.0);
-        if has_floor && path < 10.0 && sun_el > 0.0 && input.light.y > 0.0 && water_waves > 0.0 {
+        if has_floor && path < 10.0 && sun_el > 0.0 && lit_sky > 0.0 && water_waves > 0.0 {
             let fw = floor_pos + frame.camera_position;
             let proj = fw.xz - frame.sun_direction.xz * (path / max(frame.sun_direction.y, 0.25)) * 0.25;
             let c1 = textureSampleLevel(ripple_a, ripple_a_sampler,
@@ -400,7 +584,7 @@ fn material(input: MaterialInput) -> Surface {
             let r2 = r12 * r12;
             let caust = r2 * r2;
             let cfade = smoothstep(0.05, 0.6, path) * (1.0 - smoothstep(4.5, 10.0, path));
-            behind_lit *= 1.0 + caust * cfade * sun_el * input.light.y * sun_spec * min(water_waves, 1.2) * 0.85;
+            behind_lit *= 1.0 + caust * cfade * sun_el * lit_sky * sun_spec * min(water_waves, 1.2) * 0.85;
         }
         let body = (behind_lit * absorb + vec3<f32>(0.02, 0.09, 0.12) * lm_w * (1.0 - absorb))
                  * (0.92 + 0.08 * ndl);
@@ -408,19 +592,32 @@ fn material(input: MaterialInput) -> Surface {
         // Foam from analytic wave curvature (Dupuy & Poulin, I3D 2012) and shore swash,
         // broken up with a thresholded tap of ripple_a for animated lace edges.
         let shore = 1.0 - exp(-path * 3.0);
-        let crest = clamp(curv * 4.5 - 0.25, 0.0, 1.0);
+        // sea_cal6 thresholds for the skewed storm field (crest 2.1%, foam 11% of
+        // pixels past the knee at water_waves=1). The knee tracks the slider's
+        // SQUARE ROOT, not its face: the old form made crest fraction ~linear in
+        // the slider and df^3 pushed foam coverage x7 at 2.0 (critic round) — a
+        // decorative "wave height" dial silently rewriting foam STATISTICS. Now
+        // raising it grows whitecaps sublinearly, like real wind-sea.
+        let crest = clamp(curv * 4.5 - 0.27990 * sqrt(water_waves) * (1.0 - 0.25 * frame.rain), 0.0, 1.0);
         var foam = 0.0;
-        if water_foam > 0.0 {
-            let run = sin(frame.time * 0.75 + vnoise(world.xz * 0.05 + vec2<f32>(7.31, 2.17)) * 6.2831);
+        // Open deep water with no crest can show no foam at all: the shore term
+        // needs path under ~1.2 and both crest terms need crest above zero
+        // (a few percent of pixels per the calibration), so the two lattice
+        // noises and the ripple tap below are dead cost everywhere else. crest
+        // and path are quad-coherent on the smooth field; the branch is near-uniform.
+        if water_foam > 0.0 && (crest > 0.0 || path < 1.2) {
+            // (0.17.57) monotonic clock: a sine in frame.time re-rolls its phase at
+            // the hourly wrap, and this one carries GEOMETRY (where the swash band sits).
+            let run = sin(wave_clock[29u] * 0.75 + vnoise(world.xz * 0.05 + vec2<f32>(7.31, 2.17)) * 6.2831);
             let swash = 0.5 + 0.5 * run;
             let foam_edge = 0.30 + 0.16 * run;
             let foam_tex = textureSampleLevel(ripple_a, ripple_a_sampler,
                                               q * 0.18 + vec2<f32>(wave_clock[25u] * 0.5, -wave_clock[26u] * 0.5), 0.0).r;
             let lace = smoothstep(0.32, 0.68, foam_tex);
-            let mask = smoothstep(0.35, 0.78, vnoise(world.xz * 0.09 + vec2<f32>(frame.time * 0.03, -frame.time * 0.02))) * (0.45 + 0.55 * lace);
+            let mask = smoothstep(0.35, 0.78, vnoise(world.xz * 0.09 + vec2<f32>(wave_clock[29u] * 0.03, -wave_clock[29u] * 0.02))) * (0.45 + 0.55 * lace);
             foam = clamp((1.0 - smoothstep(foam_edge - 0.10, foam_edge + 0.34, path))
                              * (0.55 + 0.45 * swash) * (0.55 + 0.45 * lace)
-                         + crest * mask * 1.2
+                         + crest * mask * 1.2 * (0.6 + 0.8 * crest_h)
                          + crest * (1.0 - smoothstep(0.0, 3.5, path)) * 0.8 * swash,
                          0.0, 1.0)
                  * water_foam;
@@ -441,14 +638,57 @@ fn material(input: MaterialInput) -> Surface {
         // Water composes its own color from the mix below; the terrain prologue's color
         // never reaches this branch, and this branch never reads it.
         var color = vec3<f32>(0.0);
-        if reflections && frame.has_reflection == 1u {
+        // FRESNEL-GATED FETCH (skip-boundary law): the mirror reaches the final mix
+        // only as mix weight fres_m * input.light.y, so where that weight sits under
+        // 1/2000 every mirror pixel the gate skips could move the result by less than
+        // that — bounded, continuous across the boundary, no ring (below the gate the
+        // fallback sky_gradient IS the mix's zero-weight continuation). Looking
+        // straight down, vertical faces, and film-thin water stop paying any mirror
+        // fetch at all — the Fresnel law had already zeroed their answer.
+        if reflections && frame.has_reflection == 1u && fres_m * lit_sky > 0.0005 {
             let muv = clamp(input.screen + slope_n * (0.030 + dist * 0.0006) * reflection_distort,
                             vec2<f32>(0.002), vec2<f32>(0.998));
-            let m = textureSampleLevel(reflection, reflection_sampler, muv, 0.0).rgb;
+            // One bilinear fetch — the SHARP choice. The 0.17.32 paired taps added
+            // a half-texel blur on top of a low-res source, and blur over low
+            // resolution is just mush: reflection detail is draw resolution, and the
+            // bicubic-via-bilinear reconstruction trick is B-spline-only (Catmull-
+            // Rom's negative lobes push its fetch points off the texel pairs they
+            // must straddle). Detail comes from the scale knob; filtering stays plain.
+            let m0 = textureSampleLevel(reflection, reflection_sampler, muv, 0.0).rgb;
+            // LAKE GRADING (owner brief 0.17.34: "what happens to light in real life",
+            // a real lake's reflection). Four zero-fetch stages on the raw copy, in
+            // the order the light suffers them. The engine hands us a PERFECT mirror
+            // of a lit world; every realism cue of lake-reflection is a deviation
+            // from perfection, and each of these is one:
+            // (1) SKIN CAP: a real surface never sends the full scene back. Measured
+            //     open-water reflectance tops near 0.75-0.85 even grazing: facets only
+            //     momentarily aim at the eye, and the energy they don't send here
+            //     leaves as the glint fan (the sparkle term already carries it) or
+            //     enters the water. 0.80 of the world, grazing included.
+            // (2) SKIN-DEPTH TINT: what returns is contaminated by what re-enters —
+            //     subsurface skylight, the water's own blue-green, reds dying first.
+            //     Riding it on the grazing path means it deepens with distance.
+            // (3) LOBE SPREAD: a facet sloped off the mean plane mirrors a DIFFERENT
+            //     point; only near-calm facets keep the sharp copy. Steep chop mixes
+            //     toward the sky its lobe now sees — why real chop FLASHES SKY on its
+            //     faces instead of dragging a smeared shoreline across every wave.
+            // (4) DOUBLE-PATH AIR: a reflected scene's light crossed this air slab
+            //     TWICE, down to the water and back to the eye, so the far shore's
+            //     reflection hazes BEFORE the shore itself does; it dissolves into
+            //     the horizon sky the eye already meets there.
+            var m = m0 * 0.80;
+            m = m * mix(vec3<f32>(1.0), vec3<f32>(0.78, 0.90, 0.93),
+                        0.55 * clamp((dist - 4.0) / 56.0, 0.0, 1.0));
+            // `mirror` already holds sky_gradient(r): both spreads land on it, and
+            // the grazing/on-plane ease below reuses the same unmutated fallback.
+            // (0.17.57) convex crest facets see MORE zenith sky than flat facets do,
+            // so the spread keys on curvature sign, not tilt magnitude alone: crests
+            // flash sky, troughs keep the shoreline — the crest/trough split law 3 promised.
+            m = mix(m, mirror, clamp(length(slope_n) * 5.0 + max(curv, 0.0) * 2.5, 0.0, 0.55));
+            m = mix(m, mirror, clamp((dist - 18.0) / 160.0, 0.0, 0.80));
             // the mirror carries vanilla's sky, not this pack's: ease toward our own near
             // the horizon so the reflected sky and the real sky do not disagree
             let grazing = 1.0 - clamp(abs(r.y) * 3.0, 0.0, 1.0);
-            // `mirror` already holds sky_gradient(r): reuse it, don't re-derive it
             mirror = mix(m, mirror, max(grazing * 0.45, 1.0 - on_plane));
         }
         // THE SKY-OPEN LAW (owner, 0.17.11: "water doesnt reflect if it is
@@ -459,16 +699,30 @@ fn material(input: MaterialInput) -> Surface {
         // shines below already gate on; the mirror's weight rides it, so a
         // sealed pool goes matte and a pool one block from a skyhole keeps
         // the reflection its light actually receives.
-        color = mix(foamy, mirror, fres_m * input.light.y);
+        // (5) FOAM MIRRORS NOTHING: a whitecapped surface is diffuse — Lambert has
+        // no specular peak to pay — so where foam lives the MIRROR comes down (the
+        // froth keeps its own sun-lit white in foamy). Shore water stops mirroring
+        // under its own fringe; that boundary is one of the loudest lake cues.
+        color = mix(foamy, mirror,
+                    fres_m * lit_sky * (1.0 - 0.8 * clamp(foam, 0.0, 1.0)));
 
         // The sun-directed water terms all carry input.light.y (crest transmission, the
         // glint, the sparkle): where skylight is exactly zero — cave pools, Nether water,
         // full roofing — this branch deletes the two shines, the sqrt and the hash that
         // were computing exact zeros. The sun verdict above stays OUT of this gate: the
         // foam's white rides sun_diff with no light.y factor of its own.
-        if input.light.y > 0.0 {
+        if lit_sky > 0.0 {
+            // AERIAL PAIRING (0.17.35 — the shore-edge whiteout fix): every sun-
+            // directed term below crosses the same air slab as the reflected scene,
+            // and the mirror already dissolves into the horizon sky on THIS ramp
+            // (lake law 4). A glint or sparkle that skips the haze out-shines the
+            // very haze it should vanish into: standing at the water's edge, un-
+            // hazed sparkle and sheen stacked on a grazing-Fresnel mirror WAS the
+            // white sheet. One factor, shared by all three sun terms, and far water
+            // converges to the same sky gloss the mirror converges to.
+            let aerial = 1.0 - clamp((dist - 18.0) / 160.0, 0.0, 0.9);
             // light through the thin water at a crest, the cheap subsurface term Seascape uses
-            color += vec3<f32>(0.05, 0.18, 0.20) * lm_w * crest_h * 0.35 * input.light.y * (1.0 - fres) * sun_spec;
+            color += vec3<f32>(0.05, 0.18, 0.20) * lm_w * crest_h * 0.35 * lit_sky * (1.0 - fres) * sun_spec * aerial;
 
             // the sun's path across the chop. The exponent widens with distance and the gain
             // falls, so far glitter does not alias into sparkle; clamped so it can never
@@ -477,10 +731,13 @@ fn material(input: MaterialInput) -> Surface {
                 let gd = max(dist, 2.0);
                 // Fold attenuated fine-ripple slope variance into glint roughness as dfade
                 // drops with distance, so distant choppy water keeps a physically broad sheen.
-                let sigma2 = (1.0 - clamp(dfade, 0.0, 1.0)) * 0.14 * min(water_waves, 1.5);
+                // (0.17.57) the swell's OWN facet spread broadens the lobe per pixel
+                // (Karis-style spatially-varying roughness) and rain roughs the whole sea.
+                let sigma2 = (1.0 - clamp(dfade, 0.0, 1.0)) * 0.14 * min(water_waves, 1.5)
+                           + dot(slope, slope) * 3.0 + frame.rain * 0.10;
                 let s = clamp(1.0 - sqrt(gd / 450.0) - sigma2, 0.55, 0.90);
-                let gain = 0.5 / (1.0 + gd * 0.012);
-                let glint = shine(nw, light_dir, view, s) * input.light.y * specular * gain * sun_spec;
+                let gain = 0.5 / (1.0 + gd * 0.012) * aerial * (1.0 - 0.45 * frame.rain);   // glint AND sparkle share it; storms dim the glitter
+                let glint = shine(nw, light_dir, view, s) * lit_sky * specular * gain * sun_spec;
                 color += vec3<f32>(glint) * mix(vec3<f32>(1.0), frame.sky_color * 2.0, 0.3);
 
                 // Continuous physical microfacet glitter (Chermain et al. PG 2020): per-cell
@@ -488,21 +745,28 @@ fn material(input: MaterialInput) -> Surface {
                 let ec_w = input.screen - vec2<f32>(0.5);
                 let fovea_w = 1.0 - smoothstep(0.11, 0.36, dot(ec_w, ec_w));
                 if sparkle > 0.0 && fovea_w > 0.01 {
-                    let sc = floor(world.xz * 5.0);
+                    // Screen-stable grain (the whiteout's second layer): a FIXED
+                    // 0.2-block cell means one hash roll per PIXEL past ~40 blocks,
+                    // and the far sea becomes a per-pixel confetti lottery of white
+                    // crest hits. Coarsening the cell with the pixel footprint keeps
+                    // ~one cell per screen pixel at every distance: far glitter
+                    // becomes large, slow, CHUNKY flashes — what a real glitter path
+                    // a hundred blocks out actually looks like.
+                    let sc = floor(world.xz / max(0.2, fq));
                     let h0 = h21(u32(i32(sc.x)) ^ 0x45D9u, u32(i32(sc.y)) * 2u + 7u);
                     let h1 = h21(h0, 0x9E37u);
                     let phase = unit(h0) * 6.2831853;
                     let rate = 1.8 + unit(h1) * 2.6;
-                    let pulse = max(sin(frame.time * rate + phase), 0.0);
+                    let pulse = max(sin(wave_clock[29u] * rate + phase), 0.0);
                     let p2 = pulse * pulse;
                     let life = p2 * p2 * p2;
                     let sparse = smoothstep(0.82, 1.0, unit(h21(h1, 0x3C6Eu)));
-                    let oncrest = clamp(curv * 4.0 - 0.15, 0.0, 1.0);
+                    let oncrest = clamp(curv * 4.0 - 0.13515 * sqrt(water_waves), 0.0, 1.0);
                     let facet = life * sparse * fovea_w;
                     if facet > 0.002 && oncrest > 0.0 {
                         let hit = shine(nw, light_dir, view, 0.96);
                         color += vec3<f32>(1.0, 0.96, 0.88) * facet * oncrest * hit
-                               * input.light.y * specular * gain * 2.2 * sparkle * sun_spec;
+                               * lit_sky * specular * gain * 2.2 * sparkle * sun_spec;
                     }
                 }
             }
@@ -518,7 +782,7 @@ fn material(input: MaterialInput) -> Surface {
         let og_eff = min(og_w / max(alpha, 0.25), 0.85);
         color *= mix(vec3<f32>(1.0), vec3<f32>(og_pat), og_eff);
         // water is not solid terrain: leave the post stage's surface buffer alone
-        return Surface(vec4<f32>(max(color, vec3<f32>(0.0)), alpha));
+        return Surface(vec4<f32>(fogged(max(color, vec3<f32>(0.0)), input.position), alpha));
     }
 
 
@@ -667,6 +931,16 @@ fn material(input: MaterialInput) -> Surface {
         bump_diffuse = mix(1.0, bump_ratio, sun_w * 0.72);
     }
     var color = base * input.lightmap * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
+
+    // Underwater terrain shaded by the engine's light alone is torchlit-cave
+    // dark, because the sky channel arrives zeroed (see uw_sky). Paint the
+    // MISSING part of the surface light, in the water's own hue. Self-gating:
+    // in air the proxy equals what the engine already gave, and this adds
+    // nothing; diving in fades the real world back up through the murk.
+    let sky_missing = max(uw_sky(input.position) - input.light.y, 0.0);
+    color += base * sky_missing * vec3<f32>(0.34, 0.50, 0.60)
+           * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
+
 
     // coloured block light: shift the hue of the block-lit part, keep its brightness
     // the light grid is a trilinear 3D sample, eight fetches: skip it where no block
@@ -870,5 +1144,5 @@ fn material(input: MaterialInput) -> Surface {
         // what the post passes read: world normal, smoothness, and the sky light as our own data
         set_surface(n, smoothness, input.light.y);
     }
-    return Surface(vec4<f32>(max(color, vec3<f32>(0.0)), alpha));
+    return Surface(vec4<f32>(fogged(max(color, vec3<f32>(0.0)), input.position), alpha));
 }

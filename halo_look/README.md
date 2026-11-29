@@ -1,4 +1,4 @@
-# Halo Look 0.17.29
+# Halo Look 0.17.38
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -16,8 +16,9 @@ Written against `docs/shaders.md` and
 | `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]` |
 | `[material]` | `material.wgsl` | LabPBR normals and specular, coloured block light, and water: a traveling dispersive swell with breathing modulation (hand-unrolled, frame-constant terms read from the wave clock), scrolled ripple maps, the vanilla flow-boil overlay close in, depth absorption, foam, planar mirror, distance-scaled glitter |
 | `[shadow]` | manifest | 1024 map over 64 blocks, player-selectable resolution and distance |
-| `[reflection]` | manifest | quarter-res planar water mirror: the planar draw is a full second world pass, the pack's one big bill at native 4K |
-| `[[before_world]]` | `pre/wave_clock.wgsl` | one dispatch a frame: folds the spectrum's frame-constant sines and time products (22 transcendentals per water pixel) into the `wave_clock` buffer the material stage reads; also accumulates the monotonic clock the travel/scroll phases ride (frame.time wraps hourly) |
+| `[frame]` | manifest | fog = "pack": the pack mixes fog itself — vanilla's law verbatim above the surface, its own underwater (murk-scaled haze CEILING (~half haze at default), exponential, never opaque, into a lifted teal target; entities/particles still ride the engine's 96-block water fog) |
+| `[reflection]` | manifest | three-sixteenths-res planar water mirror: the planar draw is a full second world pass, the pack's one big bill at native 4K; sampled plain-bilinear, Fresnel-gated per water pixel, and graded like open water — skin cap, subsurface tint, slope-lobe spread, double-path haze, foam silences the mirror |
+| `[[before_world]]` | `pre/wave_clock.wgsl` | one dispatch a frame: folds the sea's frame-constant sines and time products (22 transcendentals per water pixel) into the `wave_clock` buffer the material stage reads; also accumulates the monotonic clock the travel/scroll phases ride (frame.time wraps hourly) |
 | `[[before_world]]` | `pre/sky_lut.wgsl` | 32K threads a frame evaluate aurora, the 5-lobe moon coronet, airglow, warm low-sun scatter and lightning into the 256x128 `sky_lut` the sky stage bilinearly samples, replacing per-pixel chains on 8.3M sky pixels |
 | `[[post]]` | `post/shade.wgsl` | half-res sun/moon shadow with a distance fade, tint through water and glass, 6-tap contact shading (reverse-Z fast reject); packs linear distance in A |
 | `[[post]]` | `post/god_rays.wgsl` | quarter-res volumetric march: four jittered shadow-map samples per ray; sun by day, moon (the night caster) by night |
@@ -31,29 +32,49 @@ Written against `docs/shaders.md` and
 | `[[resource]]` | `wave_clock` | the frame-constant wave terms: 30 f32 slots (slot 29 = monotonic clock), written by the before-world dispatch, read by `[material] reads` |
 | `[[post]]` | `post/composite.wgsl` | shade and shafts upsampled with 4-tap joint-bilateral depth filters (linear distance in A), bloom add, ground fog with a shadow verdict, aerial perspective, time-of-day grade, vignette, edge-directed smoothing by `textureLoad`; mirrors the producers' blackout gates so black targets are never read |
 | `[[tonemap]]` | `tonemap.wgsl` | the ACES filmic fit or AgX (option), last |
-| shared | `common.wgsl` | luma, Fresnel, specular, normal mapping, world reconstruction, sky gradient, integer value noise, the spectrum tables, the shaft lobe constants |
+| shared | `common.wgsl` | luma, Fresnel, specular, normal mapping, world reconstruction, sky gradient, integer value noise, the wave-clock tables, the shaft lobe constants |
 | `[[textures]]` | `textures/ripple_a.png`, `ripple_b.png` | tileable capillary normal maps (generated band-limited, seamless by construction) |
 
 ## Water
 
-The swell is a sampled directional spectrum: seven trains of a bearing fan heaped around a
-LIVE wind heading (noise-steered, applied to the whole fan at once — turning a spectrum is
-honest, stretching one live wave is not). Wavelengths ride a geometric cascade from a
-~26-block swell to ~5-block chop; a Stokes second harmonic sharpens crests and flattens
-troughs; per-train life envelopes fade trains out and back in independently.
+The surface is a broadband field, not a sum of tones: three octaves of aperiodic
+lattice noise — a ~45-block swell, a ~15-block wind sea and a ~7-block chop — each
+riding its own fixed bearing off a LIVE wind heading (noise-steered, applied to all
+three at once); life
+envelopes fade patches out and back in independently. Two well-spaced octaves plus
+the tileable ripple layers cover the visible spectrum; the octave count is a cost
+law (0.17.32, owner's budget call), and what killed the banding was noise's
+aperiodicity, which survives at three. Since 0.17.35 the octaves are stretched ALONG
+the wind (swell wavelength ratio 1.9, wind sea 1.55, chop 1.35 — crests run with the weather, the
+way real wind-sea does), the cull measures the pixel's footprint along each
+octave's own bearing instead of worst-axis, and the sun-directed glint, sparkle
+and crest glow all fade on the mirror's aerial-haze ramp, so far water converges
+to one sky gloss instead of stacking white. A tone-sum interferes — with itself across the view and with the
+pixel grid — and the beats are the banding older versions showed; noise has no beats to
+draw, and each octave additionally ramps itself to zero as its lattice cell projects
+below ~1.3 px (`keep` in `wave_field`, keyed to the warped sample position's footprint support
+along the octave's own bearing): the far sea loses the fine octaves instead of aliasing them, so the
+horizon gets cheaper with distance instead of shimmering.
 
-The trains travel, on deep-water dispersion: phase advances as
-`k*(u*cx+v*cy) - t*omega[i]` with `omega = sqrt(1.74*k)` — the same physical table vanilla's
-own water animation approximates, so long swells walk at ~2.7 blocks/s and the short chop at
-~1.2, along one noise-steered wind bearing. Pure travel alone read as a conveyor, and pure
-standing-wave sway (tried at 0.14) read as dead water, so each train's travel rate is
-modulated by up to ±42% of its own travel rate (the seven trains sit at 11, 14, 18,
-24, 25, 30 and 42 per cent) by its own
-pairwise-irrational breathing period (~36-65 s): the sea surges
-and eases and never stalls in lockstep. Fine chop is two isotropic tileable normal maps,
-orbital sway plus a slow net drift along the wind, patch-mixed, shore-weighted (wind chop
+Each octave scrolls along its own bearing on deep-water dispersion, `omega = sqrt(1.74*k)/sqrt(S2)` — crests travel their own squeeze-corrected celerity
+— the same physical table vanilla's own water animation approximates — so the long swell
+overtakes the chop along one wind bearing. The frame-constant scroll and breathing folds
+ride the clock's monotonic `tm` (frame.time wraps hourly; nothing linear in time touches
+it). Each octave's slide is modulated by its own pairwise-irrational breathing period
+(~36-65 s), bounded so no octave ever walks backwards: the sea surges and eases and never
+stalls in lockstep. Since 0.17.57 the travel RATE breathes ±25% with the same envelope (wave age: tall sea and fast sea co-vary like weather), and the calm/rough patch field is wind-steered and bites the chop octave several times deeper than the swell. Height, gradient and Laplacian come out of ONE noise pass per
+octave: `vgrad()` returns quintic lattice noise and its own analytic derivatives from
+the same four corner hashes (quintic because a C1 kernel's Laplacian sawtooths at cell
+bounds and would draw grid-aligned foam). The first single-pass-free version (0.17.30)
+probed three heights per pixel and tripled the water bill; that was the perf lesson,
+recorded here so nobody re-probes. Amplitudes and the curvature/height factors were
+solved in numpy f32 against the old spectrum's foam-crest, crest-glow and slope-RMS
+response fractions, so the sliders kept their meaning. Each octave's height now carries a chain-consistent second-order warp h→h+εh² (sea_cal6, 0.17.57): sharp crests, flat troughs, and bound harmonics partly filling the swell-to-chop gap — no extra fetches. Fine chop is two isotropic tileable normal maps,
+orbital sway plus a net drift along the wind tuned to the celerity of the octaves each layer rides (0.17.57), patch-mixed, shore-weighted (wind chop
 is born in the shallows: full energy in the first blocks of depth, 30% in open deep water),
-and faded out by distance because pack textures carry no mip chain. Close in, the boil:
+and faded out by distance because pack textures carry no mip chain. The two scales compose: the chop layers are looked
+up displaced by the swell slope they ride (`q_r`), so capillary waves crowd onto swell
+faces — the classic two-scale method, for zero extra fetches. Close in, the boil:
 `block_texture(input.uv)` — the engine's own query returns the water block's current
 animation frame, cycled at tick rate, on UVs the fluid mesher has already rotated by the
 block's flow vector. Direction and speed are the sim's, not ours; four hand-rolled
@@ -95,8 +116,10 @@ camera, which guarantees such a move.
 Water depth comes from `opaque_depth`, reconstructed through the frame matrices, and drives
 Beer-Lambert absorption (red first, so deep water goes blue-green), depth-scaled
 refraction, shoreline alpha fade, foam on shallow bottoms, wave amplitude die-off in the
-shallows, and the chop weighting above. The long trains read depth as PHASE: equal depth =
-equal phase slides crests along the shoreline, the cheap form of wave refraction.
+shallows, and the chop weighting above. The swell octave reads depth as a pattern-SLIDE: equal depth =
+equal pattern slides crests along the shoreline, the cheap form of wave refraction —
+faded out by 70 blocks, where the depth buffer turns into LOD-quantized geometry and a
+depth-keyed pattern would seam at every chunk edge.
 
 ## Options
 
@@ -113,7 +136,7 @@ sub-pages, listing all 40 options as the menu actually files them:
 `reflection_distort`, `refraction`, `water_murk`, `water_foam`, `sparkle`,
 `vanilla_flow`, `colored_light`.
 
-The two that cost the most are **Water mirror** (a second world draw at quarter resolution
+The two that cost the most are **Water mirror** (a second world draw at three-sixteenths resolution
 every frame, even with no water in view) and **Shadow resolution** (terrain in the light's
 square is drawn again each frame).
 

@@ -250,6 +250,76 @@ fn post(input: PostInput) -> vec4<f32> {
             w_sum += wgt;
         }
         beam = lit_sum / max(w_sum, 1.0e-4);
+        // ---- Distant-caster veto: light visibility past the map's box ----
+        // The map is an orthographic box only ±shadow_distance about the camera
+        // (native_shadow.rs camera()); a ridge beyond that edge hides the sun ITSELF
+        // but casts nothing here, and the beam above - a mean over LOCAL air - then
+        // paints the full fan out of that ridge (owner report, 0.17.56). The depth
+        // buffer does see the ridge out to render distance, so ask it: march toward
+        // the light from one representative point of the air column and count the
+        // samples whose line of sight sits behind a stored surface farther than the
+        // box. The light is directional: one escaped sample means the sun's parallel
+        // rays clear the geometry for ALL of this cell's air, so the veto is a count
+        // threshold, not a per-probe mean, and it softens only where a silhouette
+        // crosses the light cone - where real crepuscular fans fray anyway. Box-side
+        // sight lines are skipped: inside the box the map already voted, and
+        // double-vetoing would darken a fan the map correctly keeps lit. The 0.30
+        // past-edge aerial floor rides the veto too - no direct sun, no aerial glow.
+        let vis_p = dir * (march * 0.6);
+        // uv of an arbitrary world point from the two matrices the post stage binds:
+        // view_inverse is a pure rotation (camera.rs view_matrix) and
+        // projection_inverse IS the pixel-ray generator ray_dir uses - a pixel's
+        // camera ray is PI[0]*nx + PI[1]*ny + PI[3], so the point sits on it exactly
+        // when the cross product with qc vanishes: a 2x2 linear system in (nx, ny).
+        // Hand-rolled because the engine's naga front end has no matrix_inverse.
+        let pi0 = frame.projection_inverse[0];
+        let pi1 = frame.projection_inverse[1];
+        let pi3 = frame.projection_inverse[3];
+        let vis_step = max(frame.shadow_distance * 7.0, 384.0) / 8.0;
+        var hits = 0.0;
+        for (var j = 0u; j < 8u; j = j + 1u) {
+            // Jittered along the sight ray; the seed already advances per frame, and
+            // 0.37 shares no slot with the 1/13 stride (the 0.17.28 alternation law).
+            let s = (f32(j) + fract(seed + f32(j) * 0.37)) * vis_step;
+            let q = vis_p + light * s;
+            let qc = (transpose(frame.view_inverse) * vec4<f32>(q, 1.0)).xyz;
+            let a1 = qc.y * pi0.z - qc.z * pi0.y;
+            let b1 = qc.y * pi1.z - qc.z * pi1.y;
+            let c1 = qc.y * pi3.z - qc.z * pi3.y;
+            let a2 = qc.z * pi0.x - qc.x * pi0.z;
+            let b2 = qc.z * pi1.x - qc.x * pi1.z;
+            let c2 = qc.z * pi3.x - qc.x * pi3.z;
+            let det = a1 * b2 - a2 * b1;
+            if abs(det) < 1.0e-9 {
+                continue;                          // degenerate pixel ray: assume clear
+            }
+            let nx = (b1 * c2 - b2 * c1) / det + frame.jitter.x;
+            let ny = (a2 * c1 - a1 * c2) / det + frame.jitter.y;
+            let uvj = vec2<f32>(nx * 0.5 + 0.5, 0.5 - ny * 0.5);
+            if uvj.x < 0.0 || uvj.x > 1.0 || uvj.y < 0.0 || uvj.y > 1.0 {
+                continue;                          // occluder off-screen: never veto
+            }
+            let dj = depth_at(uvj);
+            if dj == 0.0 {
+                continue;                          // sight line reaches sky: escaped
+            }
+            let w = view_position(uvj, dj);
+            let wl = length(w);
+            if wl <= frame.shadow_distance {
+                continue;                          // box-side: the map owns this vote
+            }
+            if wl >= length(q) - 1.0 {
+                continue;                          // surface behind the sample: not blocking
+            }
+            if dot(w - vis_p, light) <= 0.0 {
+                continue;                          // occluder behind the column
+            }
+            hits = hits + 1.0;
+        }
+        // One stray hit (a distant bird, a depth seam) must not kill the fan; a
+        // ridge hiding the sun trips most of the far samples. The soft ramp between
+        // keeps thin far occluders as a partial dim, not a flip.
+        beam = beam * (1.0 - smoothstep(1.0, 3.5, hits));
     }
 
     let low = 1.0 - clamp(light.y * 1.6, 0.0, 1.0);

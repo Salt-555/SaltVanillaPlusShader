@@ -122,66 +122,87 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// The spectrum's seven sample points, folded to module tables. var<private>,
-// NOT const: the API doc's warning is explicit — a runtime-indexed read of a
-// module-level const array re-stores the whole array to a temporary on every
-// loop turn on Vulkan. The sea's consumer (material.wgsl's wave_field) reads
-// these tables by literal index, hand-unrolled, so the spill never fires; every
-// module array in the pack is one of these, and the module consts that remain
-// are scalars, which cannot spill.
-// WF_OMEGA, WF_PULSE, WF_SWAYP, WF_LIFER and WF_LIFEP are read only by the
-// pre/wave_clock.wgsl pass — they parameterize the frame-constant folds (travel
-// angle, life envelope, breathing sway) it hands the fragment stage raw.
-// Values are identical; only the storage class moves. The fine end of the
-// spectrum is NOT here by design: it is the two tileable ripple normal maps in
-// material.wgsl's detail layer, which buy finer structure for two filtered fetches
-// and stay out of the distance-shimmer band live high-k waves would enter. Every
-// quantity of the spectrum except the live heading, the phases and the life sines
-// is a function of the component index alone: the wavenumber cascade, each
-// bearing's fixed angle off the wind, the deep-water dispersion, the life-cycle rates.
-// Travel rates, rad/s: deep-water dispersion — omega = sqrt(g k) with
-// g = 1.74 blocks/s^2, so phase speed falls with the square root of wavenumber and
-// the long swell visibly outruns the chop (2.7 down to 1.2 blocks/s along the cascade).
-var<private> WF_OMEGA : array<f32, 7> = array<f32, 7>(
-    0.6506943983, 0.7467409286, 0.8569645226, 0.9834578029, 1.1286222762, 1.2952139265,
-    1.4863955378);
+// Quintic value noise that carries its own derivatives: returns
+// vec4(h - 0.5, dh/du, dh/dv, Laplacian) off the SAME four corner hashes vnoise
+// uses. The kernel is the quintic smootherstep (u''=0 at cell bounds), NOT
+// vnoise's smoothstep, because the Laplacian of a C1-interpolated lattice has a
+// sawtooth second derivative that steps at every cell edge — curvature-carried
+// foam would draw the grid. Quintic keeps the Laplacian C0 across bounds.
+// Analytic, exact to the interpolant: no finite differences anywhere.
+// .w = d2/dx2 of the lattice surface; d2/dz2 arrives through lz. The SPLIT is the
+// extra degree of freedom the anisotropic octaves need — each reweights the axes
+// by its own squeeze squared before summing; an isotropic octave just adds them,
+// which is exactly the old single Laplacian.
+fn vgrad(p: vec2<f32>, lz: ptr<function, f32>) -> vec4<f32> {
+    let i = vec2<i32>(floor(p));
+    let fx = p.x - f32(i.x);
+    let fz = p.y - f32(i.y);
+    let U = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+    let Up = 30.0 * fx * fx * (1.0 - 2.0 * fx + fx * fx);
+    let Upp = 60.0 * fx * (1.0 - fx) * (1.0 - 2.0 * fx);
+    let V = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
+    let Vp = 30.0 * fz * fz * (1.0 - 2.0 * fz + fz * fz);
+    let Vpp = 60.0 * fz * (1.0 - fz) * (1.0 - 2.0 * fz);
+    let n = u32(i.x) * 374761393u + u32(i.y) * 668265263u;
+    let a = hash2_tail(n);
+    let b = hash2_tail(n + 374761393u);
+    let c = hash2_tail(n + 668265263u);
+    let d = hash2_tail(n + 1043026656u);   // 374761393 + 668265263
+    let ab = b - a;
+    let k = a - b - c + d;
+    let h = a + ab * U + (c - a) * V + k * U * V;
+    let lxx = (ab + k * V) * Upp;
+    *lz = ((c - a) + k * U) * Vpp;
+    return vec4<f32>(h - 0.5, (ab + k * V) * Up, ((c - a) + k * U) * Vp, lxx);
+}
+
+// The wave clock's tables (pre/wave_clock.wgsl is their only reader): the
+// octave sea's dispersion rates, and its life/breathing families, folded once a
+// frame into the wave_clock buffer the material stage reads by slot. The octave
+// geometry itself — wavenumber cascade, bearings, amplitudes — lives in
+// material.wgsl beside the field that uses it.
+// Travel rates, rad/s, array order (swell, chop, mid): deep-water dispersion
+// with the anisotropic squeeze folded in — omega = sqrt(g k)/sqrt(S2), g = 1.74
+// blocks/s^2, k = {0.140, 0.917, 0.420}. The /sqrt(S2) (0.17.57 wave review) is
+// what makes the lattice travel so CRESTS advance along the bearing at the
+// celerity of their own squeeze-made wavelength, sqrt(g*lambda/2pi) with
+// lambda = 2 pi S2/k: plain sqrt(g k) pattern-moved every octave sqrt(S2) too
+// fast and the swell overtook the chop faster than physics allows. Never-walk-
+// backwards margins verified with the new (lower) omegas: 13x or better (swell
+// worst at 12.99x, chop 18.1x, mid 14.8x, with the ±25% age modulation included).
+// A lattice of spacing 1/omega_x advances one cell per 2 pi/omega radians of travel,
+// so the material stage converts these to lattice cells with INV_TAU.
+var<private> WF_OMEGA : array<f32, 3> = array<f32, 3>(
+    0.4203879237174988, 1.1718603372573853,
+    0.7661544680595398);
 // Breathing rates, rad/s (periods ~36-65 s, pairwise irrational). Pure travel reads
-// as a conveyor; pure standing-wave sway reads as dead water. This
-// superposes both: each train's speed modulates around its travel rate — crests surge,
-// ease, surge — and no two trains breathe together.
-var<private> WF_PULSE : array<f32, 7> = array<f32, 7>(
-    0.161, 0.119, 0.143, 0.097, 0.127, 0.173,
-    0.107);
-// Breathing amplitude, phase-radians. Tuned so Omega - SWAYP*PULSE stays positive for
-// every train: the pulse modulates up to about 42% of a train's own speed and
-// never cancels it. Flow always advances.
-var<private> WF_SWAYP : array<f32, 7> = array<f32, 7>(
-    1.7, 1.5, 1.8, 1.4, 1.6, 1.9,
-    1.5);
-var<private> WF_CC : array<f32, 7> = array<f32, 7>(       // cos of the component's fixed angle
-    0.997185, 0.990509, 0.973976, 0.947210, 0.907777, 0.854459, 0.781520);
-var<private> WF_CS : array<f32, 7> = array<f32, 7>(       // sin of it: one swell, narrow irrational fan
-    -0.074979, 0.137445, -0.226651, 0.320613, -0.419452, 0.519519, -0.623880);
-var<private> WF_K : array<f32, 7> = array<f32, 7>(        // the wavenumber cascade itself
-    0.243, 0.320031, 0.421480827, 0.5550902492, 0.7310538581, 0.9627979312,
-    1.2680048754);
-var<private> WF_LIFER : array<f32, 7> = array<f32, 7>(    // life-cycle rate, and phase, per train
-    0.019, 0.027303658, 0.024607316, 0.021910974, 0.019214632, 0.02751829,
-    0.024821948);
-var<private> WF_LIFEP : array<f32, 7> = array<f32, 7>(
-    0.0, 2.39996, 4.79992, 7.19988, 9.59984, 11.9998,
-    14.39976);
-var<private> WF_STEEP : array<f32, 7> = array<f32, 7>(
-    0.3, 0.331, 0.362, 0.393, 0.424, 0.455,
-    0.486);
-var<private> WF_SHORE : array<f32, 7> = array<f32, 7>(    // 1: long swell reads the shoreline
-    1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+// as a conveyor; this superposes a surge-ease-surge on every octave's scroll and no
+// two octaves breathe together. Flow never stalls or reverses: the sway's slope
+// stays well under each octave's own scroll rate.
+var<private> WF_PULSE : array<f32, 3> = array<f32, 3>(
+    0.161, 0.119,
+    0.137);
+// Breathing amplitude, lattice cells of slide. Tuned per octave so
+// SWAYP * PULSE stays under that octave's scroll rate (cells/s = OMEGA x INV_TAU):
+// the pattern surges and eases along its bearing and never walks backwards.
+var<private> WF_SWAYP : array<f32, 3> = array<f32, 3>(
+    0.024, 0.065,
+    0.045);
+var<private> WF_LIFER : array<f32, 3> = array<f32, 3>(
+    0.019, 0.027303658,
+    0.02317);
+var<private> WF_LIFEP : array<f32, 3> = array<f32, 3>(
+    0.0, 2.39996,
+    4.79992);
 
 // Domain warp and live wind heading, shared by the swell and the ripple textures so
 // both wander under the same hand. `bend` is fed the crest-wander slider (wave_bend).
-fn wave_warp(q0: vec2<f32>, t: f32, bend: f32) -> vec2<f32> {
-    let wx = vnoise(q0 * 0.016 + vec2<f32>(t * 0.020, -t * 0.013)) - 0.5;
-    let wy = vnoise(q0 * 0.016 + vec2<f32>(31.7 - t * 0.017, 17.3 + t * 0.011)) - 0.5;
+fn wave_warp(q0: vec2<f32>, t: f32, bend: f32, hd: vec2<f32>) -> vec2<f32> {
+    // (0.17.57) the warp field sails DOWN the live wind (hd = (cos,sin) of
+    // wind_heading), not along a fixed world bearing — gust geometry points
+    // with the weather. |drift| kept near the old vector's magnitude.
+    let wx = vnoise(q0 * 0.016 + hd * (t * 0.024)) - 0.5;
+    let wy = vnoise(q0 * 0.016 + vec2<f32>(31.7, 17.3) - hd * (t * 0.020)) - 0.5;
     return vec2<f32>(wx, wy) * bend * 3.0;
 }
 

@@ -1,7 +1,7 @@
 schema = 1
 id = "halo_look"
 name = "Halo Look"
-version = "0.17.29"
+version = "0.17.58"
 api = "0.2"
 description = "Sun shadows from a shadow map, LabPBR surfaces (F0 metals, sun backlight through translucent foliage, rain-darkened porous materials, optional height relief), spectral water with absorption and foam, coloured block light, wind on leaves and plants, sun and moon shafts, aurora and lightning, ground fog, bloom, film grain, and an ACES filmic curve. Heavy sampling at half and quarter resolution. No ray tracing."
 authors = ["Artemis"]
@@ -38,14 +38,28 @@ option = "shadows"
 resolution_option = "shadow_resolution"
 distance_option = "shadow_distance"
 
+# The pack took over fog (0.17.36): the engine stops mixing vanilla's fog over
+# the stages we shade and gives every stage vanilla_fog() instead. material.wgsl's
+# fogged() reproduces vanilla's law verbatim above the surface and replaces it
+# underwater with a murk-scaled distance haze into the biome's own water-fog
+# blue (the vanilla look, restored by owner order 0.17.51) — and a CEILING, not
+# a wall: the haze approaches it exponentially and a floor of the world (25% gin
+# / 18% default / 5% pea soup) is always visible.
+[frame]
+fog = "pack"
+
 [reflection]
 option = "reflections"
-# Quarter-res mirror: the planar draw is a full second world pass, and its fill
-# cost falls with the square of the scale. The 2.4 ms GPU figure quoted on the
-# reflections option is a half-res-era measurement at native 4K; the quarter-res
-# pass has never been benched separately. The mirror is the pack's one big bill:
-# the worst held scene measured a mirror toggle at -1.7 ms of frame.
-scale = 0.25
+# Three-sixteenths mirror (the scale is CONTINUOUS, MIRROR_SCALES 0.125..=1.0 —
+# 0.17.32 slammed it to the floor and the reflections read it; detail lost to a
+# small draw cannot be bought back by filtering). Fill of the second world draw
+# falls with the square of the scale: this sits at 56% of the quarter-res fill
+# that measured 1.11 ms at the lake view, 2.25x the source pixels of the floor.
+# Filtering is plain bilinear — no blur layered on the low-res source — and the
+# copy is graded like open water (0.17.34): 0.80 skin cap, distance-deepening
+# subsurface tint, slope-driven lobe spread, double-path aerial haze, and foam
+# suppresses the mirror weight where froth lives. All fragment-stage algebra.
+scale = 0.1875
 
 # Sprite classes for the vertex stage's wind. Ids come to VertexInput.material;
 # sprites that match nothing are 0 and move untouched. Names are atlas sprite
@@ -296,7 +310,7 @@ step = 0.05
 [[options]]
 id = "reflections"
 name = "Water mirror"
-description = "Water reflects the world about its plane. A second world draw at quarter resolution every frame, even where no water is in view; measured at the half-res scale in native-4K era: about 2.4 ms of GPU (gpu 4.3 to 6.7 ms, 19 Nov); quarter-res is cheaper by fill but never separately benched. Switch it off if you need the frames."
+description = "Water reflects the world about its plane, graded like open water: capped below the world, tinted by its own depth, spread by steep chop, hazed by the doubled air path, and silenced under foam. A second world draw at three-sixteenths resolution every frame, skipped entirely where the Fresnel weight is nil. It still runs even where no water is in view. Switch it off if you need the frames."
 type = "bool"
 default = true
 
