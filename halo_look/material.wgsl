@@ -595,12 +595,12 @@ fn material(input: MaterialInput) -> Surface {
         // Foam from analytic wave curvature (Dupuy & Poulin, I3D 2012) and shore swash,
         // broken up with a thresholded tap of ripple_a for animated lace edges.
         let shore = 1.0 - exp(-path * 3.0);
-        // sea_cal6 thresholds for the skewed storm field (crest 2.1%, foam 11% of
-        // pixels past the knee at water_waves=1). The knee tracks the slider's
-        // SQUARE ROOT, not its face: the old form made crest fraction ~linear in
-        // the slider and df^3 pushed foam coverage x7 at 2.0 (critic round) — a
-        // decorative "wave height" dial silently rewriting foam STATISTICS. Now
-        // raising it grows whitecaps sublinearly, like real wind-sea.
+        // sea_cal6 thresholds tuned for the skewed storm field (crest 2.1%, foam 11% of
+        // pixels past the knee at water_waves=1). The knee tracks the slider's SQUARE
+        // ROOT, not its face: a face-tracking knee makes crest fraction ~linear in the
+        // slider and df^3 multiplies foam coverage x7 at 2.0 — a decorative "wave
+        // height" dial silently rewriting foam STATISTICS. Square root keeps growth
+        // sublinear, like real wind-sea.
         let crest = clamp(curv * 4.5 - 0.27990 * sqrt(water_waves) * (1.0 - 0.25 * frame.rain), 0.0, 1.0);
         var foam = 0.0;
         // Open deep water with no crest can show no foam at all: the shore term

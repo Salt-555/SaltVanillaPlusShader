@@ -1,4 +1,4 @@
-# Halo Look 0.17.60
+# Halo Look 0.17.61
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
