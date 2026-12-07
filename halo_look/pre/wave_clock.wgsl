@@ -30,9 +30,10 @@
 // never wraps within a session (f32 phase resolution stays comfortable past a day
 // of uptime), and the only re-roll left is a buffer clear at world/pack load.
 // The one frame.time consumer left in the water is material's puddle rain-ring
-// (bounded pattern, gated to rain>0.05) and the caustic/pulse breaths — bounded
-// phases with no amplitude or geometry attached; their wraps shuffle a pattern
-// with nothing riding it. Sky/cloud drift and entity sway on frame.time are the
+// (bounded pattern, gated to rain>0.05) — a bounded phase with no amplitude or
+// geometry attached; its wrap shuffles a pattern with nothing riding it. (The
+// caustic and pulse breaths ride tm with the rest of the spectrum now.) Sky/cloud
+// drift and entity sway on frame.time are the
 // sky stage's own hourly breath, not water's.
 fn compute(input: ComputeInput) {
     if !input.in_bounds {
@@ -53,7 +54,7 @@ fn compute(input: ComputeInput) {
         // Wave AGE breathing (0.17.57): the travel RATE rides the same life
         // envelope as the amplitude — closed-form integral of omega*(1+0.25*sin(R t+P)).
         // Instantaneous rate stays >= 75% of omega (never walks backwards); the
-        // bounded term peaks under 12 rad, phase resolution unaffected.
+        // bounded term peaks under 19 rad (chop worst at 18.6), phase resolution unaffected.
         wave_clock[7u + i] = tm * WF_OMEGA[i]
             + WF_OMEGA[i] * 0.25
             * (cos(WF_LIFEP[i]) - cos(WF_LIFER[i] * tm + WF_LIFEP[i])) / WF_LIFER[i];

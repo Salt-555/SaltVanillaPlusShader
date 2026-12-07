@@ -154,7 +154,7 @@ fn post(input: PostInput) -> vec4<f32> {
     // 0.0067, iid 0.0172, 1/4 0.0192, golden 0.0241 (worst of the unbiased
     // options), 1/2 0.0265 (also biased, an exact every-other-frame flash). A fixed per-pixel offset would give 0 variance but prints
     // -0.12 beam of bias into a 96%-weight history, so it is not the answer.
-    // 1/13 is chosen because its period matches the history's ~14-frame 96%
+    // 1/13 is chosen because its period matches the history's ~13-frame 96%
     // convergence window: the fold still sees every phase, so it stays
     // unbiased. Known cost: the pattern is deterministic, so a faint 13-frame
     // pulse is possible where the window and the cycle align.

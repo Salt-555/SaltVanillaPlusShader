@@ -1,4 +1,4 @@
-# Halo Look 0.17.76
+# Halo Look 0.17.77
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -304,7 +304,7 @@ second, so edits hot-reload; the client's chat says "Shader pack Halo Look reloa
 
 Clear the throttles first or the numbers are a limiter, not the engine:
 `options-set inactivityFpsLimit minimized`, `pauseOnLostFocus false`, `enableVsync false`.
-`[budget] gpu_ms = 0.8` is the declared target.
+`[budget] gpu_ms = 2.0` is the declared target.
 
 MIT for the pack code. No Mojang assets ship inside: the boil queries the engine's
 own atlas through the shader API.

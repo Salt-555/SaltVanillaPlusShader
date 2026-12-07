@@ -59,8 +59,15 @@ fn smooth_edges(uv: vec2<f32>, c: vec3<f32>, cn: vec3<f32>, cs: vec3<f32>,
     let gl = max(length(grad), 1e-5);
     let along = vec2<f32>(-grad.y, grad.x) / gl;   // along the edge, across the gradient
     let step = along * px * 1.5;
-    let a = textureSampleLevel(scene_color, linear_sampler, uv + step, 0.0).rgb;
-    let b = textureSampleLevel(scene_color, linear_sampler, uv - step, 0.0).rgb;
+    // Band-reject the two blur reads with the inlet's and scene_at's predicate:
+    // a NaN texel inside the bilinear footprint must not wash into the edge
+    // smoothing (that law names this pass), or the mix below carries it onward.
+    let a_raw = textureSampleLevel(scene_color, linear_sampler, uv + step, 0.0).rgb;
+    let b_raw = textureSampleLevel(scene_color, linear_sampler, uv - step, 0.0).rgb;
+    let a = select(vec3<f32>(0.0), a_raw, a_raw.r >= 0.0 && a_raw.r <= 100000.0
+        && a_raw.g >= 0.0 && a_raw.g <= 100000.0 && a_raw.b >= 0.0 && a_raw.b <= 100000.0);
+    let b = select(vec3<f32>(0.0), b_raw, b_raw.r >= 0.0 && b_raw.r <= 100000.0
+        && b_raw.g >= 0.0 && b_raw.g <= 100000.0 && b_raw.b >= 0.0 && b_raw.b <= 100000.0);
     let blend = clamp(range / max(hi, 1e-4) * 1.5, 0.0, 0.5) * edge_smooth;
     return mix(c, (a + b) * 0.5, blend);
 }
@@ -252,9 +259,13 @@ fn post(input: PostInput) -> vec4<f32> {
                                    * (0.35 + 0.65 * night0))) * h;
                 // The noise field rides WORLD xz (camera_position + camera-relative
                 // fpos, the pack-wide law at material.wgsl's water and puddles): as
-                // fpos.xz alone the mist crawls with the player.
+                // fpos.xz alone the mist crawls with the player. The drift rides tm
+                // (wave_clock[29u]), never frame.time: a lattice translation linear in
+                // frame.time teleports ~72 cells at the hourly wrap and re-rolls the
+                // whole mist pattern in one frame. Ground fog is neither sky/cloud
+                // drift nor entity sway, so no tolerance covers it.
                 let n = vnoise((fpos.xz + frame.camera_position.xz) * 0.045
-                               + vec2<f32>(frame.time * 0.020, -frame.time * 0.013));
+                               + vec2<f32>(wave_clock[29u] * 0.020, -wave_clock[29u] * 0.013));
                 // The silver must be EARNED: one shadow-map verdict for this fog
                 // point, so mist glowing moonward behind a treeline dims to its
                 // leaked fraction instead of shining through the trees. The moon is

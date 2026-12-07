@@ -55,7 +55,7 @@ const SIN55: f32 = 0.5226872563362122;
 // shimmering one.
 // Each octave has its own fixed bearing off the live wind heading (angle addition
 // on exact f32 constants — the sea runs, it does not boil), a lattice spacing from
-// a geometric wavenumber cascade (~45-block swell down to ~2.8-block chop), a
+// a geometric wavenumber cascade (~45-block swell down to ~7-block chop), a
 // scroll along its own bearing on deep-water dispersion (omega = sqrt(1.74 k)/
 // sqrt(S2), the squeeze-corrected celerity — see WF_OMEGA in common.wgsl; the
 // frame-constant folds ride the clock's monotonic tm, never frame.time, which wraps
@@ -837,7 +837,10 @@ fn material(input: MaterialInput) -> Surface {
             var occ = max(0.0, (sh1 - (h_hit + rise * 0.18)) * 12.5);
             occ = max(occ, (sh2 - (h_hit + rise * 0.48)) * 5.95);
             occ = max(occ, (sh3 - (h_hit + rise * 0.88)) * 3.25);
-            let ss_gate = smoothstep(0.05, 0.25, ndl_geo_ss) * clamp(light_dir.y * 8.0, 0.0, 1.0) * input.light.y;
+            // The elevation factor starts at the skip gate's light_dir.y 0.04 so the
+            // law's weight is exactly 0 where the early-out cuts: crossing that boundary
+            // at dawn/dusk no longer pops height_shadow from 1.0 down to ~0.80.
+            let ss_gate = smoothstep(0.05, 0.25, ndl_geo_ss) * clamp((light_dir.y - 0.04) * 8.0, 0.0, 1.0) * input.light.y;
             height_shadow = mix(1.0, 1.0 - clamp(occ, 0.0, 1.0) * 0.62, ss_gate);
         }
 
@@ -1079,7 +1082,7 @@ fn material(input: MaterialInput) -> Surface {
     // (post/bloom_bright.wgsl — diamond, gold and emerald cross it and halo;
     // the pale sprites glow without one until the slider lifts them over),
     // the stone or deepslate host gates out, and the hue carries itself with
-    // no per-ore table. Gate floor 0.05 sits a quarter above the warmest
+    // no per-ore table. Gate floor 0.05 sits a third above the warmest
     // overworld host texel measured (0.0375, deepslate redstone). Where a
     // LabPBR pack already emits through the block above, this adds only the
     // excess over that emission: never a stack, and no per-texel handoff on

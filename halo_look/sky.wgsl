@@ -36,7 +36,7 @@ fn sky(input: SkyInput) -> vec4<f32> {
         c = mix(c, c * warm + warm * 0.05, hb * hb * hb * low * 0.55 * sky_haze);
     }
 
-    // Crisp full-resolution midday sun disc Mie lobe (skipped on ~85% of sky).
+    // Crisp full-resolution midday sun disc Mie lobe (skipped on ~75% of sky).
     let dsun = max(dot(d, sun), 0.0);
     if dsun > 0.5 && low < 1.0 {
         let ds2 = dsun * dsun;

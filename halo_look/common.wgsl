@@ -173,7 +173,7 @@ fn vgrad(p: vec2<f32>, lz: ptr<function, f32>) -> vec4<f32> {
 var<private> WF_OMEGA : array<f32, 3> = array<f32, 3>(
     0.4203879237174988, 1.1718603372573853,
     0.7661544680595398);
-// Breathing rates, rad/s (periods ~36-65 s, pairwise irrational). Pure travel reads
+// Breathing rates, rad/s (periods ~39-53 s, pairwise irrational). Pure travel reads
 // as a conveyor; this superposes a surge-ease-surge on every octave's scroll and no
 // two octaves breathe together. Flow never stalls or reverses: the sway's slope
 // stays well under each octave's own scroll rate.
