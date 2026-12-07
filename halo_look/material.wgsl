@@ -55,7 +55,7 @@ const SIN55: f32 = 0.5226872563362122;
 // shimmering one.
 // Each octave has its own fixed bearing off the live wind heading (angle addition
 // on exact f32 constants — the sea runs, it does not boil), a lattice spacing from
-// a geometric wavenumber cascade (~45-block swell down to ~7-block chop), a
+// a wavenumber cascade (~45-block swell down to ~7-block chop), a
 // scroll along its own bearing on deep-water dispersion (omega = sqrt(1.74 k)/
 // sqrt(S2), the squeeze-corrected celerity — see WF_OMEGA in common.wgsl; the
 // frame-constant folds ride the clock's monotonic tm, never frame.time, which wraps
@@ -88,7 +88,8 @@ var<private> OCT_A : array<f32, 3> = array<f32, 3>(
     // plus a 15-block mid-band (k=0.42) closing the spectral hole between swell
     // and chop that read as "glass with ripples" at distance (critic round).
 // Bearing offsets from the live heading, as exact f32 cos/sin pairs (angle
-// addition in wave_field beats seven live sin/cos per pixel).
+// addition in wave_field beats six live sin/cos per pixel: three octaves,
+// cos+sin each; the heading's own pair is hoisted to the caller and shared).
 var<private> OCT_COS : array<f32, 3> = array<f32, 3>(
     0.9915618896484375, 0.7518057227134705, 0.9130889177322388);
 var<private> OCT_SIN : array<f32, 3> = array<f32, 3>(
@@ -728,21 +729,30 @@ fn material(input: MaterialInput) -> Surface {
                     // ~one cell per screen pixel at every distance: far glitter
                     // becomes large, slow, CHUNKY flashes — what a real glitter path
                     // a hundred blocks out actually looks like.
-                    let sc = floor(world.xz / max(0.2, fq));
-                    let h0 = h21(u32(i32(sc.x)) ^ 0x45D9u, u32(i32(sc.y)) * 2u + 7u);
-                    let h1 = h21(h0, 0x9E37u);
-                    let phase = unit(h0) * 6.2831853;
-                    let rate = 1.8 + unit(h1) * 2.6;
-                    let pulse = max(sin(wave_clock[29u] * rate + phase), 0.0);
-                    let p2 = pulse * pulse;
-                    let life = p2 * p2 * p2;
-                    let sparse = smoothstep(0.82, 1.0, unit(h21(h1, 0x3C6Eu)));
+                    // oncrest rides curv and the slider only — never the hashes
+                    // below — so it is computed first and gates them: off-crest
+                    // water, the sea's majority, skips the whole chain. Identical
+                    // numbers: the contribution multiplies by oncrest, so at
+                    // oncrest == 0 its own value is exactly zero and the add
+                    // never ran either way; the hashes and the sine are pure
+                    // lets that write nothing else.
                     let oncrest = clamp(curv * 4.0 - 0.13515 * sqrt(water_waves), 0.0, 1.0);
-                    let facet = life * sparse * fovea_w;
-                    if facet > 0.002 && oncrest > 0.0 {
-                        let hit = shine(nw, light_dir, view, 0.96);
-                        color += vec3<f32>(1.0, 0.96, 0.88) * facet * oncrest * hit
-                               * lit_sky * specular * gain * 2.2 * sparkle * sun_spec;
+                    if oncrest > 0.0 {
+                        let sc = floor(world.xz / max(0.2, fq));
+                        let h0 = h21(u32(i32(sc.x)) ^ 0x45D9u, u32(i32(sc.y)) * 2u + 7u);
+                        let h1 = h21(h0, 0x9E37u);
+                        let phase = unit(h0) * 6.2831853;
+                        let rate = 1.8 + unit(h1) * 2.6;
+                        let pulse = max(sin(wave_clock[29u] * rate + phase), 0.0);
+                        let p2 = pulse * pulse;
+                        let life = p2 * p2 * p2;
+                        let sparse = smoothstep(0.82, 1.0, unit(h21(h1, 0x3C6Eu)));
+                        let facet = life * sparse * fovea_w;
+                        if facet > 0.002 {
+                            let hit = shine(nw, light_dir, view, 0.96);
+                            color += vec3<f32>(1.0, 0.96, 0.88) * facet * oncrest * hit
+                                   * lit_sky * specular * gain * 2.2 * sparkle * sun_spec;
+                        }
                     }
                 }
             }

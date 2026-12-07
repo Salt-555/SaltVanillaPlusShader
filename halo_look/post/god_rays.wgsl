@@ -82,6 +82,16 @@ fn post(input: PostInput) -> vec4<f32> {
         let cv0 = frame.projection_inverse * vec4<f32>(input.uv.x * 2.0 - 1.0,
                                                        1.0 - input.uv.y * 2.0, depth, 1.0);
         sq_stop = dot(cv0.xyz, cv0.xyz) / (cv0.w * cv0.w);
+        // Center-depth pre-check: the corner loop below can only LOWER sq_stop
+        // (min), so a center already inside the march gate settles it — skip the
+        // four corner depth loads and projection products on face-planted pixels.
+        // Identical output: the gate below fires on this pixel either way, and
+        // black is the value it returns. (sq_stop is a squared distance: a real
+        // non-negative number here, or +inf/NaN at the w=0 singularity — both
+        // fail `< 0.25` and fall through to the corner loop exactly as before.)
+        if sq_stop < 0.25 {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
     }
     let off = vec2<f32>(1.5) / frame.resolution;
     let corners = array<vec2<f32>, 4>(
@@ -332,7 +342,8 @@ fn post(input: PostInput) -> vec4<f32> {
     // collects along the ray, so the factor rides the marched length (sky
     // rays march the full reach). The band keeps today's look near the
     // middle and lifts only the long grazing paths. Rain's amp term thickens
-    // visible beams with the same dens the loop weights with.
+    // visible beams through the same weather hook the loop's dens carries —
+    // (1 + 0.7*rain) here against (1 + 1.2*rain) there: one driver, two gains.
     let amp = strength * glow * beam * bail
             * (0.55 + 0.45 * light.y)
             * (0.28 + 0.24 * min(march / reach, 1.0))

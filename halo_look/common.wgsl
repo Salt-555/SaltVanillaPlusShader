@@ -166,7 +166,7 @@ fn vgrad(p: vec2<f32>, lz: ptr<function, f32>) -> vec4<f32> {
 // celerity of their own squeeze-made wavelength, sqrt(g*lambda/2pi) with
 // lambda = 2 pi S2/k: plain sqrt(g k) pattern-moved every octave sqrt(S2) too
 // fast and the swell overtook the chop faster than physics allows. Never-walk-
-// backwards margins verified with the new (lower) omegas: 13x or better (swell
+// backwards margins verified with the new (lower) omegas: 12x or better (swell
 // worst at 12.99x, chop 18.1x, mid 14.8x, with the ±25% age modulation included).
 // A lattice of spacing 1/omega_x advances one cell per 2 pi/omega radians of travel,
 // so the material stage converts these to lattice cells with INV_TAU.

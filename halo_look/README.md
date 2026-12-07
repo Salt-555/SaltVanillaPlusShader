@@ -1,4 +1,4 @@
-# Halo Look 0.17.77
+# Halo Look 0.17.78
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -64,7 +64,7 @@ Each octave scrolls along its own bearing on deep-water dispersion, `omega = sqr
 overtakes the chop along one wind bearing. The frame-constant scroll and breathing folds
 ride the clock's monotonic `tm` (frame.time wraps hourly; nothing linear in time touches
 it). Each octave's slide is modulated by its own pairwise-irrational breathing period
-(~36-65 s), bounded so no octave ever walks backwards: the sea surges and eases and never
+(~39-53 s), bounded so no octave ever walks backwards: the sea surges and eases and never
 stalls in lockstep. Since 0.17.57 the travel RATE breathes ±25% with the same envelope (wave age: tall sea and fast sea co-vary like weather), and the calm/rough patch field is wind-steered and bites the chop octave several times deeper than the swell. Height, gradient and Laplacian come out of ONE noise pass per
 octave: `vgrad()` returns quintic lattice noise and its own analytic derivatives from
 the same four corner hashes (quintic because a C1 kernel's Laplacian sawtooths at cell

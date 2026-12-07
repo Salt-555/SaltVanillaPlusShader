@@ -123,8 +123,11 @@ fn post(input: PostInput) -> vec4<f32> {
     // POST_ENTRIES_KEPT); on a plain output the alpha arrives 1.0 and the
     // Lorentz weights cancel to plain bilinear.
     // Where the producer early-outs to (1,1,1) — shadows off AND contact shading
-    // off — a multiply by 1 is a no-op, so skip the loads (mirrors shade.wgsl's
-    // do_shadow || do_ao condition exactly).
+    // off — a multiply by 1 is a no-op, so skip the loads. The gate mirrors
+    // shade.wgsl's do_shadow || do_ao TOGGLE terms; the producer's per-pixel
+    // fades (shadow_fade, ao_fade, strength, s.present) stay on its side, so a
+    // pixel past both reaches still pays the four loads of white: a
+    // conservative superset — it can never skip a shade the producer wrote.
     var shade = vec3<f32>(1.0);
     if has_fpos && ((shadows && frame.has_shadow == 1u) || contact_ao > 0.001) {
         let sdims = vec2<f32>(textureDimensions(shade_buf));
@@ -165,10 +168,12 @@ fn post(input: PostInput) -> vec4<f32> {
     // Durand 2004): weights the four nearest quarter-res cells by bilinear footprint
     // times Lorentzian similarity between full-res distance and the cell's packed
     // distance in A. Eliminates bright shaft bleed across foreground silhouettes.
-    // The gate mirrors rays_accum.wgsl:37-39's blackout set (conservatively: the
-    // march's marginal |sun.y| <= 0.02 band stays lit here — correctness first,
-    // that sliver is a few seconds at dawn and dusk); where the writer runs black,
-    // don't upsample black.
+    // The gate mirrors rays_accum.wgsl:37-39's blackout set except its strength
+    // cut: the writer also blacks out where god_rays * smoothstep(0.02, 0.12,
+    // sun.y) <= 0.001 — a sliver just ABOVE the 0.02 cutoff that stays live
+    // here, about half a second per dawn or dusk crossing at the 0.45 default
+    // and 1.6 s at 0.05. The mismatch is safe in one direction:
+    // where the writer runs black, upsampling black adds nothing.
     let sun_r = frame.sun_direction;
     let moon_r = frame.moon_direction;
     let rays_live = god_rays > 0.001 && frame.has_shadow == 1u
