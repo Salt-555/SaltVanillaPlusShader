@@ -1,4 +1,4 @@
-# Halo Look 0.17.61
+# Halo Look 0.17.76
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -13,12 +13,12 @@ Written against `docs/shaders.md` and
 | Stage | File | What it does |
 |---|---|---|
 | `[sky]` | `sky.wgsl` | vanilla's sky plus horizon scatter at a low sun, a deeper zenith, greyer in rain, stars and aurora at night |
-| `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]` |
+| `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]`; two-block plants ride one beam curve split across their half-sprites (ids 7/6) so the joint never shears |
 | `[weather]` | `weather.wgsl` | rain and snow streaks: sky-tinted, sun/moon-backlit, torch-warmed, brightening with the sky shell's lightning |
 | `[displacement]` | manifest + `material.wgsl` | SPBR height grid near the camera: the engine remeshes the face, `displacement()` supplies per-texel depth; gated by the Surface geometry option |
 | `[material]` | `material.wgsl` | LabPBR normals and specular, coloured block light, and water: a traveling dispersive swell with breathing modulation (hand-unrolled, frame-constant terms read from the wave clock), scrolled ripple maps, the vanilla flow-boil overlay close in, depth absorption, foam, planar mirror, distance-scaled glitter |
 | `[shadow]` | manifest | 1024 map over 64 blocks, player-selectable resolution and distance |
-| `[frame]` | manifest | fog = "pack": the pack mixes fog itself — vanilla's law verbatim above the surface, its own underwater (murk-scaled haze CEILING (~half haze at default), exponential, never opaque, into a lifted teal target; entities/particles still ride the engine's 96-block water fog) |
+| `[frame]` | manifest | fog = "pack": the pack mixes fog itself — vanilla's law verbatim everywhere, surface and underwater (0.17.76: the pack's own underwater haze ceiling and uw_sky proxy retired; underwater rides the engine's water fog whole, entities included) |
 | `[reflection]` | manifest | three-sixteenths-res planar water mirror: the planar draw is a full second world pass, the pack's one big bill at native 4K; sampled plain-bilinear, Fresnel-gated per water pixel, and graded like open water — skin cap, subsurface tint, slope-lobe spread, double-path haze, foam silences the mirror |
 | `[[before_world]]` | `pre/wave_clock.wgsl` | one dispatch a frame: folds the sea's frame-constant sines and time products (22 transcendentals per water pixel) into the `wave_clock` buffer the material stage reads; also accumulates the monotonic clock the travel/scroll phases ride (frame.time wraps hourly) |
 | `[[before_world]]` | `pre/sky_lut.wgsl` | 32K threads a frame evaluate aurora, the 5-lobe moon coronet, airglow, warm low-sun scatter and lightning into the 256x128 `sky_lut` the sky stage bilinearly samples, replacing per-pixel chains on 8.3M sky pixels |
@@ -160,6 +160,51 @@ square is drawn again each frame).
 
 ## Lessons recorded in the code
 
+- Bloom amplifies, it does not invent (owner's battery, 0.17.73). Turning
+  bloom off made the knife-edge flashes vanish - the carrier is the bloom
+  blur (Bevy #26335 shape exactly), and the hot pixels feeding it are FINITE
+  (they passed the 0..100000 band-reject), so NaN gates were never going to
+  catch them: the bloom input now clamps per pixel to a ceiling (24/channel)
+  far above anything the world legitimately renders and far below grazing
+  garbage. Carrier armor is not a cure - the producer of the hot pixel is
+  still unnamed; it is now, however, invisible until some other channel
+  carries it.
+- The grass-side brown ring is the GRID TAKEOVER itself, not the fade, not
+  relief, not lighting (falsification chain, 0.17.74-75: ring stayed at ~10
+  blocks when distance went 12->20 AND when relief went to 0). Measured
+  facts: SPBR grass_block_side.png rows 0-3 are ALL SIXTEEN pixels dirt
+  brown (89,61,41); the green fringe is the separate coplanar
+  grass_block_side_overlay.png sprite (grey 127-169 tinted green by biome).
+  The grid pick predicate (engine displace.rs:42-44) takes a face iff opaque
+  + n-map mean height < 0.998 - it never asks the pack's displacement(), so
+  relief=0 still hands the face to the grid. Takeover discards the flat copy
+  and redraws the base as its own instance, coplanar with the overlay fringe
+  but WITHOUT the flat path's model-order guarantee (mesher orders coplanar
+  quads so the fringe wins; grid instances are atomically picked). Coplanar
+  base-vs-fringe then resolves per-fragment by depth luck: the brown top
+  rows, which no render path has ever shown until the grid split the pair,
+  flicker through. Fix door the engine already has: sprites with n-alpha
+  mean >= 0.998 are declined ("a height that varies"). A manifest cannot
+  decline a sprite ([displacement] exposes only distance/cells/option).
+- A feature toggle must turn the FEATURE off, not switch which implementation
+  runs it (owner's rule, 0.17.71). "Surface geometry" gated only the engine
+  displacement grid, while per-pixel relief keyed off a separate slider — so
+  the toggle in its OFF position still ran a full relief path, which made the
+  knife-edge flash undebuggable by toggle and defeated the user's intent. The
+  bool option now gates the height paths directly (material.wgsl
+  height_strength), off means nothing relief-related runs. Every [[options]]
+  entry sets the same-named `override` on every pipeline that declares it
+  (docs/api/shaders-reference-0.2.md), so a bool option reaches the fragment
+  stage; no engine help needed.
+- POM parallax raymarching deleted outright (owner's call, 0.17.72). Its
+  failure shape was structural, not a tunable: the ray step divides by
+  dot(view, normal), grazing faces floor it (0.18), and the UV offset explodes
+  - the march lands on far texels of the same sprite and PROMOTES THEM TO
+  ALBEDO, finite colors no NaN/range gate can reject. Depth on block faces
+  belongs to the real displacement grid or nowhere; a per-pixel impostor that
+  answers to no depth buffer cannot be made correct by clamping its math.
+  If a similar fake depth is ever revisited, it must reject grazing fragments
+  outright (return unshifted) rather than clamp its divisor.
 - A post pass's OUTPUT ALPHA survives the engine's entry point only when `output`
   names a kept `[[resource]]` (stages.rs POST_ENTRIES_KEPT vs the generic entry's
   `vec4(rgb, 1.0)`). A data channel packed into a plain post target's alpha is
@@ -202,6 +247,46 @@ square is drawn again each frame).
   water pixel. Any post effect gated on surface data silently loses lakes; the
   water-identity lever is `frame.has_reflection` + `frame.water_plane` (see the
   ground-fog block in `post/composite.wgsl`), not the surface target.
+
+- Surface geometry claims OPAQUE quads only, so a sprite with a coplanar
+  overlay companion (grass_block_side and its fringe) breaks both ways once
+  the base rides the grid: displaced, the base bulges past the flat overlay;
+  flat, the grid and the overlay z-fight by float-path epsilon. No pack-side
+  displacement() answer exists - the fix is engine pairing. Option stays off
+  by default until then.
+
+- The grazing white-flash class has a name and a lineage: normals built from
+  `normalize(cross(dpdx, dpdy))` go non-finite exactly as a face plane crosses
+  the eye (zero-area pixel quad), and the FLASH is that NaN propagated by
+  bloom - "nearly invisible without bloom on" (Bevy #26335, same WGSL/wgpu
+  stack; Unity UUM-153167 same chain; UE 5.3 fixed it by filtering the bloom
+  input). Guards at individual math sites inside a material stage do not end
+  the class (tried at 0.17.63-65: flash survived every in-material guard):
+  filter the bloom input and band every consumer. WGSL removed `isFinite`
+  (gpuweb#2270) because backends may assume NaNs cannot exist - the per-
+  channel magnitude band is the canonical portable idiom, not invention.
+
+- Wind anchors by sprite-local uv, and a two-block plant is two sprites:
+  self-rooting each half pins the upper part's bottom while the lower part's
+  top swings full amplitude - a guaranteed shear across every joint line.
+  The ecosystem wave law keys amplitude on height above the PLANT base; our
+  API's only per-part handle is the sprite id, so the halves get ids 6/7 and
+  one beam curve (H/2)^1.6 split across them. When a sprite-keyed hook meets
+  a multi-part model, ask what the whole object's curve is before writing
+  the per-sprite one.
+
+- A pack that replaces half of a coupled engine law inherits the other half as
+  an artifact (owner's teardown, 0.17.76 retirement). Underwater, the engine
+  pairs a fog-DISTANCE ramp (24→96 blocks over 30 s of water vision) with a
+  fog-COLOR brightening over the same timer; vanilla hides the color lift inside
+  the opaque distance wall, so the two read as one gradual adaptation. The pack's
+  custom haze took the engine's brightening `fog_color` as its tint but owned
+  the distance law itself with a ~75-95% haze ceiling — so the lift painted most
+  of the screen while it rose (a "wet glow" for ~30 s) and the instant the eye
+  left the water `brighten` dropped to zero and everything snapped dark. The
+  whole underwater branch (uw_sky proxy, haze ceiling, murk underwater coupling)
+  is gone; fogged() runs vanilla's law verbatim everywhere. Where a look is
+  indistinguishable from vanilla at this cost, delete the code.
 
 ## Build, check, install
 

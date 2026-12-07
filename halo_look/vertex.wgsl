@@ -1,23 +1,29 @@
-// Wind. Plants bend about their sprite root; leaves sway as whole blocks. The manifest's
-// [[materials]] map sprites to ids, and only the three wind ids (1 leaves, 2 plant, 3 vine)
-// animate: every other id, including solid-block ids added for other stages like the ore
-// glow's 8, returns untouched. Wind must never key on "nonzero" — it would wave solid blocks.
-// The field is world-anchored (camera_position added) so gusts do not swim with the camera.
+// Wind. Plants bend about their root; two-block plants ride ONE beam curve split
+// across their block parts (ids 6 top / 7 bottom - see below). Leaves sway as
+// whole blocks. The manifest's [[materials]] map sprites to ids, and only the
+// wind ids animate (1 leaves, 2 one-block plants, 3 vines, 6 two-block tops,
+// 7 two-block bottoms): every other id, including solid-block ids added for
+// other stages (the ore glow's 8, the inert nether's 9, grass sides' 5),
+// returns untouched. Wind must never key on "nonzero" - it would wave solid
+// blocks. The field is world-anchored (camera_position added) so gusts do not
+// swim with the camera.
 override wave_strength: f32 = 1.0;
 
 const LEAVES: u32 = 1u;
 const PLANT: u32 = 2u;
 const VINE: u32 = 3u;
+const PLANT_TOP: u32 = 6u;
+const PLANT_BASE: u32 = 7u;
 
 fn vertex(input: VertexInput) -> vec3<f32> {
     if wave_strength <= 0.001 {
         return input.position;
     }
     let kind = input.material;
-    if kind == 0u || kind > 3u {
-        // No table entry, or a solid-block id (ore glow's 8, the inert nether
-        // 9): the wind knows only leaves, plants and vines. Pass through
-        // before the wave math — the pass-through is also the skip.
+    if kind != LEAVES && kind != PLANT && kind != VINE
+        && kind != PLANT_TOP && kind != PLANT_BASE {
+        // No table entry, or a solid-block id: the wind knows only leaves,
+        // plants and vines. The pass-through is also the skip.
         return input.position;
     }
 
@@ -32,15 +38,31 @@ fn vertex(input: VertexInput) -> vec3<f32> {
 
     var amp: f32 = 0.0;
     var anchor: f32 = 1.0;                       // 0 at the root, 1 at the tip
+    // Sprites are named from the top left, so the root sits at uv.y 1.
+    let f = 1.0 - clamp(input.uv.y, 0.0, 1.0);   // 0 at the sprite bottom, 1 at its top
     if kind == PLANT {
         amp = 0.085;
-        // Sprites are named from the top left, so the root sits at uv.y 1.
-        anchor = pow(1.0 - clamp(input.uv.y, 0.0, 1.0), 1.6);
+        anchor = pow(f, 1.6);
+    } else if kind == PLANT_BASE {
+        // Two-block plants (tall grass, large ferns, lilac, peony, rose bush,
+        // sunflower, tall seagrass, pitcher crop) are two block parts with
+        // separate sprites and separate uvs. A per-sprite self-root (the id-2
+        // formula) sways the lower part's TOP at full amplitude while the
+        // upper part's bottom stays pinned: a hard shear across the joint
+        // line, which is the seam reported at 0.17.66. Whole-blade beam:
+        // anchor = (H/2)^1.6 over plant height H in [0,2] - lower evaluates
+        // H=f, upper H=1+f, and the halves agree at the joint (both 0.5^1.6)
+        // while the true tip still reaches 1.
+        amp = 0.085;
+        anchor = pow(0.5 * f, 1.6);
+    } else if kind == PLANT_TOP {
+        amp = 0.085;
+        anchor = pow(0.5 + 0.5 * f, 1.6);
     } else if kind == VINE {
         amp = 0.045;
         // Climers root at the bottom, droppers (weeping) at the top; split the difference
         // rather than guess the block, so every vine at least sways from somewhere fixed.
-        anchor = 0.5 + 0.5 * (1.0 - clamp(input.uv.y, 0.0, 1.0));
+        anchor = 0.5 + 0.5 * f;
     } else if kind == LEAVES {                   // leaves: the whole block, a little
         amp = 0.028;
     }
@@ -48,6 +70,7 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     let dx = (w1 * 0.6 + w2 * 0.4) * amp * anchor;
     let dz = (w3 * 0.55 + w2 * 0.45) * amp * 0.8 * anchor;
     // Tips draw down as they lean: the arc of a bent blade, not a shear.
-    let dy = select(0.0, abs(w1) * anchor * 0.12, kind == PLANT);
+    let planty = kind == PLANT || kind == PLANT_TOP || kind == PLANT_BASE;
+    let dy = select(0.0, abs(w1) * anchor * 0.12, planty);
     return input.position + vec3<f32>(dx, -dy, dz);
 }

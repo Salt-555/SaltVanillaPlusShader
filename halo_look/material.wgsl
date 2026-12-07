@@ -192,108 +192,74 @@ fn wave_field(q: vec2<f32>, shore_phase: f32, ch: f32, sh: f32,
 // grid's own coplanar cells z-fight. Runs in a vertex context: input
 // and the menu only.
 fn displacement(input: DisplacementInput) -> f32 {
+    // Grass-block sides (id 5) take INVERTED relief (the body below) instead
+    // of the default (1-h)*pbr_relief. Precedent: OptiFine #818 (sp614x) -
+    // coplanar layers sharing a plane must share the "absolutely identical
+    // transform" or z-fight; with no transform to share, the base concedes
+    // depth under its overlay. The recession is fixed-scale, not pbr_relief:
+    // at slider minima it would fall under the epsilon it must beat.
+    if input.material == 5u {
+        // Piecewise slope about the MEASURED mean (246/255) of SPBR's
+        // grass_block_side_n: above the mean (fringe rows sit at 1.0) the
+        // slope is 4x steeper, so the fringe's recession is ~5 cm, not the
+        // 1.3 cm a single slope gave - the engine's distance fade
+        // (smoothstep 0.75d..d on ALL relief) shrinks it as the grid hands
+        // off, and the old 1.3 cm crossed under the grid-vs-overlay tie
+        // floor ~2.9 blocks before the flat quad returned: a brown-poke ring
+        // at exactly the edge of the 3-D zone (owner report, 0.17.67). Below
+        // the mean the slope stays as-is (dirt bump unchanged). The last
+        // ~0.1 block (relief fully faded, flat quad still suppressed) is
+        // engine-side: suppression is fixed at d-0.05, not fade-tracked.
+        let x = input.height - 0.964;
+        return select(0.35 * x, 1.4 * x, x > 0.0);
+    }
     return (1.0 - input.height) * pbr_relief;
 }
 
 // [frame] fog = "pack" (0.17.36): the engine stopped fogging what our stages
-// draw and handed us vanilla_fog() to do it ourselves. Above the surface this
-// mixes vanilla's law EXACTLY as the engine did (its gamma-2.2 recipe from the
-// shader reference, per-fragment — the reference blesses the rounding). Under
-// the surface the law is ours. The engine's water fog ends at 96 blocks times a
-// thirty-second eyes-adjusting ramp that starts at a quarter of that — a fresh
-// dive sees 24 blocks and a patient one 96, into one flat navy: the opaque blue
-// wall. Our haze ends where the murk slider already tells us this water's own
-// absorption has lost the scene (the SAME slider the surface's Beer path rides,
-// so the view through the surface and the view under it agree), and its color
-// breathes: sunlit teal just under the ceiling, the biome's deep blue down the
-// shaft. Known seam: entities, particles and items are engine-drawn and keep
-// the engine's 96-block water fog — underwater creatures fade before the
-// terrain behind them does; unifying them means an entity stage we don't have.
-// The engine hands our material stage ZERO skylight for under-water surfaces
-// (measured by probe: the stored chunk light is 5-9, input.light.y arrives as
-// ~0.007 — 0.17.44). Every sun term the pack hangs on that channel — caustics,
-// sparkle, the mirror fetch gate, the water body, terrain ambient — switched
-// itself off the moment the camera dove, and only the blue fog was left painting.
-// This is the light the SURFACE is getting: sun elevation by day, vanilla's
-// moon floor of 4/15 at night, attenuated with depth from the water plane the
-// mirror already knows. Above the surface it tracks the engine's own value, so
-// every consumer that takes max(real, proxy) or (proxy - real) is self-gating:
-// zero change in air, real light restored under it.
-fn uw_sky(position: vec3<f32>) -> f32 {
-    // Gates (0.17.52): the proxy exists ONLY because the engine
-    // zeroes sky light for surfaces under water — so it may only speak when the
-    // camera is actually submerged, in the overworld, and standing under a sky
-    // its own column can see. Without these it manufactured 0.24-0.80 of phantom
-    // daylight for sealed cave pools, Nether water and shaded terrain in air,
-    // voiding the sky-open law and every zero-skip that reads max() downstream.
-    if frame.dimension != 0 || frame.in_water <= 0.0 {
-        return 0.0;
-    }
-    // Sky access itself is UNMEASURABLE from a submerged frame: the engine
-    // zeroes the whole sky channel for the camera too (eye_light and
-    // eye_light_smooth both read 0.00 in an open pond at noon — probe 0.17.52h),
-    // so a gate on eye_light would blackout every dive. The
-    // so the gates cannot distinguish a sealed cave pool from an open sea
-    // floor, and the depth floor below is where that ambiguity is paid: kept
-    // low (0.10) so sealed pools stay near dark and torches carry them, as in
-    // vanilla. The true fix is the engine exposing sky access (sea_level, or
-    // water_plane live under the camera) to packs — the parked engine ask.
-    let day = clamp(frame.sun_direction.y * 2.5, 0.0, 1.0);
-    // Water is not a window: the surface sheds part of what hits it. The
-    // physical interface loss is only ~0.94 (F0 0.02, small sky-dome tilt);
-    // 0.80 is the owner-calibrated blend of that with turbidity and whitecap
-    // scatter — a taste constant, stated as one.
-    let surface_light = (0.27 + 0.73 * day) * 0.80;
-    // The engine refuses to feed water_plane while the camera is under
-    // (game.rs: `water_plane: if title || underwater ... None` — the mirror
-    // itself is switched off down there; handing it to packs is a parked
-    // engine ask). Until then the surface is estimated from vanilla's sea
-    // level — right for every natural lake and ocean — and the 0.30 floor
-    // keeps invented depth from ever blacking out a cave pool the sky never
-    // reached anyway.
-    // Depth from the sea-level estimate, on a long knee to a LOW floor: below
-    // ~28 blocks the sky has told us all it knows, and what survives here is a
-    // dim read, not a lit scene. The same floor is the sealed-cave-pool leak
-    // (a cave at y20 gets ~0.06 of phantom sky at noon — dark in practice,
-    // zero is unmeasurable until the engine exposes sky access underwater);
-    // raising readability here raises that leak on the same dial. (A higher
-    // floor leaks sealed-pool phantom sky 4x over; a hard height window instead
-    // blacks out legitimate deep-ocean floors — the low floor is between.)
-    let depth = max(63.0 - (position.y + frame.camera_position.y), 0.0);
-    return surface_light * mix(1.0, 0.10, clamp(depth / 28.0, 0.0, 1.0));
-}
-
+// draw and handed us vanilla_fog() to do it ourselves. This mixes vanilla's
+// law EXACTLY as the engine did (its gamma-2.2 recipe from the shader
+// reference, per-fragment — the reference blesses the rounding), above the
+// surface and under it. The pack's own underwater haze and the uw_sky daylight
+// proxy (0.17.37-0.17.52) are RETIRED at owner order 0.17.76: complexity for a
+// look he couldn't tell from vanilla, and the ceiling law amplified the
+// engine's own thirty-second water-vision brightening into a screen-wide wet
+// glow that snapped dark on surfacing. Underwater now rides the engine's water
+// fog whole — the 24-to-96-block eyes-adjust ramp, the brightening blue, and
+// entities included, seam closed.
 fn fogged(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
-    var f = vanilla_fog(position);
-    var tint = frame.fog_color;
-    if frame.in_water > 0.0 {
-        // Vanilla's blue IS the look (owner, 0.17.51): murk 1.0 -> 110 blocks
-        // to look through, close to vanilla's 96 with a little of the
-        // visibility win kept. Slider extremes 550
-        // (gin) to 44 (pea soup).
-        let end_d = clamp(110.0 / water_murk, 40.0, 550.0);
-        // NEVER fully blue (owner law, 0.17.37) — and readable (0.17.38): the
-        // haze approaches a CEILING, never a wall, and the ceiling is cut to
-        // about three quarters haze at default murk: the world keeps 25% of
-        // itself at range in gin water, 18% at default murk, 5% in pea soup.
-        // The approach is exponential, so no distance flips anything to flat
-        // color. (Real deep water occludes completely; this view outruns that
-        // on the owner's standing order.)
-        let cap = mix(0.75, 0.95, clamp((water_murk - 0.2) / 2.3, 0.0, 1.0));
-        let f_uw = cap * (1.0 - exp(-1.9 * length(position) / end_d));
-        // The frame eases in_water over a quarter-second: crossing the surface
-        // blends the two laws instead of snapping between them. (Blindness while
-        // submerged loses its closing-in wall — the water law owns the curve now.)
-        f = mix(f, f_uw, frame.in_water);
-        // The haze TARGET: the biome's own water-fog blue, exactly as vanilla
-        // paints it (0.17.51 owner order - "turn back on the blue, that's how
-        // vanilla looked"). The teal redesign is off; the sunlit-ceiling lift
-        // goes with it. What stays different from vanilla: the world UNDER the
-        // blue is lit (uw_sky), and the ceiling law keeps a ghost of shape in
-        // the far distance instead of a fully opaque wall.
-    }
+    let f = vanilla_fog(position);
+    let tint = frame.fog_color;
     return pow(mix(pow(color, vec3<f32>(1.0 / 2.2)), pow(tint, vec3<f32>(1.0 / 2.2)),
                    vec3<f32>(f)), vec3<f32>(2.2));
+}
+
+// The engine's per-fragment geometric normal comes from screen derivatives of
+// position. At the instant a face's plane passes the eye (its normal grazing
+// through the view direction) the derivative pair turns collinear or explodes,
+// the normalize yields a non-finite value, and every NaN comparison inside
+// horizon_material_normal's axis snap and sign select is false - it cannot
+// rescue itself. That is the grazing white-flash class: the NaN rides this
+// file's diffuse, specular and set_surface writes, smears through the post
+// chain's bilerps and the bloom's blur, and lands white. Block faces are
+// axis-exact, so rebuild the facing normal from MaterialInput.face at those
+// fragments (Direction order: 0 down, 1 up, 2 north, 3 south, 4 west, 5 east;
+// geometry/mod.rs Direction::normal). Finite normals - fluid slopes, grid
+// relief normals, every healthy face - pass through untouched.
+fn face_normal(face: u32) -> vec3<f32> {
+    var n = vec3<f32>(0.0, 1.0, 0.0);                     // 1 up
+    if face == 0u {
+        n = vec3<f32>(0.0, -1.0, 0.0);                    // 0 down
+    } else if face == 2u {
+        n = vec3<f32>(0.0, 0.0, -1.0);                    // 2 north = -z
+    } else if face == 3u {
+        n = vec3<f32>(0.0, 0.0, 1.0);                     // 3 south = +z
+    } else if face == 4u {
+        n = vec3<f32>(-1.0, 0.0, 0.0);                    // 4 west = -x
+    } else if face == 5u {
+        n = vec3<f32>(1.0, 0.0, 0.0);                     // 5 east = +x
+    }
+    return n;
 }
 
 fn material(input: MaterialInput) -> Surface {
@@ -304,7 +270,15 @@ fn material(input: MaterialInput) -> Surface {
     if input.albedo.a == 0.0 {
         return Surface(vec4<f32>(0.0));
     }
-    let n_geo = normalize(input.normal);
+    var n_raw = input.normal;
+    // Range test in place of a finiteness test (this naga has no isFinite):
+    // NaN fails both comparisons, Inf breaks the ceiling, a unit normal sits
+    // at 1.0.
+    let nn = dot(n_raw, n_raw);
+    if !(nn >= 0.25 && nn <= 4.0) {
+        n_raw = face_normal(input.face);
+    }
+    let n_geo = normalize(n_raw);
     let view = normalize(-input.position);
     let light_dir = frame.light_direction;
     var alpha = input.albedo.a;
@@ -561,13 +535,12 @@ fn material(input: MaterialInput) -> Surface {
         // shade from the wave normal so the surface reads as one body rather than lit blocks.
         let lm = input.lightmap;
         let g = luma(lm);
-        let uw = uw_sky(input.position);
-        let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9))
-            + vec3<f32>(0.18, 0.32, 0.37) * max(uw - input.light.y, 0.0);
+        let lm_w = pow(max(mix(vec3<f32>(g), lm, 0.5), vec3<f32>(0.0)), vec3<f32>(0.9));
         // The water's own sun system (caustics, glint, sparkle, the mirror
-        // weight and fetch gate) rides the surface light, not the engine's
-        // zeroed channel, so it survives the dive.
-        let lit_sky = max(input.light.y, uw);
+        // weight and fetch gate) rides the engine's sky channel — it dims on
+        // the dive with everything else vanilla, as of the 0.17.76 uw_sky
+        // retirement.
+        let lit_sky = input.light.y;
         let ndl = clamp(dot(nw, light_dir) * 0.5 + 0.5, 0.0, 1.0);
         // Shallow bottom caustics: dual-offset ridged fetch of ripple_a/b projected onto
         // the lakebed along the sun ray, gated by depth, sun elevation, skylight, and
@@ -789,7 +762,16 @@ fn material(input: MaterialInput) -> Surface {
     }
 
     let dist_cam = length(input.position);
-    let pbr = block_pbr_maps();
+    // The tangent is derived from the same position derivatives as the normal
+    // (horizon_material_tangent): non-finite at the eye-plane crossing, and
+    // its length(t) < 1e-12 guard is false for NaN. Gating pbr on a sane
+    // tangent length keeps the normal-map and height self-shadow paths (both
+    // read input.tangent) off the singular fragments, which shade as flat faces for
+    // a few degrees. Range test in place of a finiteness test (this naga has
+    // no isFinite).
+    let t_raw = input.tangent.xyz;
+    let tt = dot(t_raw, t_raw);
+    let pbr = block_pbr_maps() && tt >= 0.25 && tt <= 4.0;
     var n = n_geo;
     var smoothness = 0.0;
     var f0 = vec3<f32>(0.0);
@@ -798,77 +780,51 @@ fn material(input: MaterialInput) -> Surface {
     var sss = 0.0;
     var porosity = 0.0;
     var pbr_ao = 1.0;
-    var pom_shadow = 1.0;
+    var height_shadow = 1.0;
     var h_hit = 1.0;
     var albedo_rgb = input.albedo.rgb;
+    // Grazing guard: the engine's mip chain tops out at the sprite's 1x1 linear mean,
+    // and an edge-on face's UV gradient runs straight past it, so a distant block side
+    // (or LOD-tile riser) collapses to ONE flat colour — near-white for pale sprites —
+    // and with the post chain's forfeited MSAA nothing averages the flash. Re-fetch the
+    // face's own sprite at a capped LOD so it keeps a 4x4-texel mosaic instead of a
+    // single value. Continuous at the crossing (the LOD just stops flattening); fluids
+    // excluded - their shimmer is their own, and their look is not this artifact.
+    if input.fluid == 0u && block_texture_lod() > 2.0 {
+        albedo_rgb = block_texture_level(input.uv, 2.0).rgb;
+    }
     let cov = smoothstep(0.5, 0.9, input.albedo.a);
     if pbr {
-        // Hybrid Steep Parallax Occlusion Mapping (POM) + [displacement] handoff:
-        // scales depth by (1 - input.displaced) so 3D geometry owns close-up depth when
-        // enabled and POM seamlessly extends relief past the displacement grid,
-        // easing out across 20..30 blocks either way. Skips cutout foliage, water, and flat top-height
-        // texels (nm0.a >= 0.996), keeping flat terrain near-free.
-        var uv_p = input.uv;
+        // POM (parallax raymarch) DELETED at 0.17.72 by the owner's call: it
+        // faked depth cheaply and paid in a class of artifacts of its own
+        // making - on a grazing face the ray step divided by a clamped
+        // dot(view, n_geo) floor and dragged far texels across the sprite,
+        // then made the DRAGGED texel the albedo: finite-color garbage no
+        // range gate can reject, at exactly the knife-edge the owner saw.
+        // The depth it faked belongs to [displacement]'s real grid or to
+        // nothing. What remains here: normal maps, height self-shadow,
+        // baked AO, specular/emission/metal decode - plain LabPBR.
+        let uv_p = input.uv;
         let lod = block_texture_lod();
         let t_vec = normalize(input.tangent.xyz);
         let b_vec = cross(n_geo, t_vec) * input.tangent.w;
-        var nmap = block_normal_map_level(uv_p, lod);
+        let nmap = block_normal_map_level(uv_p, lod);
         let relief_fade = 1.0 - smoothstep(20.0, 30.0, dist_cam);
         let solid_relief = !input.translucent && input.fluid == 0u && cov > 0.9
-                           && input.material != 1u && input.material != 2u && input.material != 3u;
-        let pom_strength = clamp(pbr_relief * 0.85, 0.0, 0.12);
-        let pom_depth = pom_strength * (1.0 - input.displaced) * relief_fade;
+                           && input.material != 1u && input.material != 2u
+                           && input.material != 3u && input.material != 5u
+                           && input.material != 6u && input.material != 7u;
+        // Owner's design rule (0.17.71): Surface geometry is THE RELIEF
+        // FEATURE toggle - off means OFF for the whole family, height
+        // self-shadow included. Every [[options]] entry sets the same-named
+        // override on every pipeline that declares it (docs reference).
+        let height_strength =
+            select(0.0, clamp(pbr_relief * 0.85, 0.0, 0.12), surface_geometry);
         h_hit = nmap.a;
-        if solid_relief && pom_depth > 0.002 && nmap.a < 0.996 {
-            let ndv_p = max(dot(n_geo, view), 0.18);
-            // Ray enters surface along -view; project onto (T, B) in sprite UV space.
-            let max_duv = vec2<f32>(-dot(view, t_vec), -dot(view, b_vec)) * (pom_depth / ndv_p);
-            // Adaptive layer count: 7..14 close up (by view angle), tapering smoothly
-            // toward 4 layers at 20..30 blocks and in the outer peripheral screen corners.
-            let ec_p = input.screen - vec2<f32>(0.5);
-            let fovea_p = 1.0 - smoothstep(0.11, 0.38, dot(ec_p, ec_p));
-            let max_steps = mix(14.0, 7.0, clamp(ndv_p, 0.0, 1.0));
-            let n_steps = i32(mix(4.0, max_steps, relief_fade * (0.35 + 0.65 * fovea_p)));
-            let step_h = 1.0 / f32(n_steps);
-            let step_uv = max_duv * step_h;
-            var cur_h = 1.0;
-            var cur_uv = uv_p;
-            var prev_uv = uv_p;
-            var prev_h = 1.0;
-            var prev_map_h = nmap.a;
-            var cur_map_h = nmap.a;
-            for (var s = 0; s < n_steps; s = s + 1) {
-                if cur_h <= cur_map_h {
-                    break;
-                }
-                prev_uv = cur_uv;
-                prev_h = cur_h;
-                prev_map_h = cur_map_h;
-                cur_uv = cur_uv + step_uv;
-                cur_h = cur_h - step_h;
-                cur_map_h = block_normal_map_level(fract(cur_uv), lod).a;
-            }
-            // Analytic linear intersection (Tatarchuk POM): replaces 3 binary-search
-            // texture fetches with 4 ALU ops and smooth sub-texel slopes.
-            let after_d = cur_map_h - cur_h;
-            let before_d = prev_h - prev_map_h;
-            let weight = clamp(after_d / max(after_d + before_d, 1e-4), 0.0, 1.0);
-            uv_p = fract(mix(cur_uv, prev_uv, weight));
-            let shifted = block_texture_level(uv_p, lod);
-            // Reject shifts that land on transparent margins of non-foliage cutout
-            // blocks (bars, chains, trapdoors) so junk RGB behind cutouts never bleeds.
-            if shifted.a > 0.5 {
-                albedo_rgb = shifted.rgb;
-                nmap = block_normal_map_level(uv_p, lod);
-                h_hit = nmap.a;
-            } else {
-                uv_p = input.uv;
-            }
-        }
 
         // Tangent-space height self-shadowing: 3 exponentially spaced taps toward the
         // sun against the height field (near-seam, mid-ledge, neighboring brick).
-        let ss_depth = pom_strength * relief_fade;
+        let ss_depth = height_strength * relief_fade;
         let ndl_geo_ss = dot(n_geo, light_dir);
         if solid_relief && ss_depth > 0.002 && h_hit < 0.992
             && input.light.y > 0.02 && light_dir.y > 0.04 && ndl_geo_ss > 0.05 {
@@ -882,7 +838,7 @@ fn material(input: MaterialInput) -> Surface {
             occ = max(occ, (sh2 - (h_hit + rise * 0.48)) * 5.95);
             occ = max(occ, (sh3 - (h_hit + rise * 0.88)) * 3.25);
             let ss_gate = smoothstep(0.05, 0.25, ndl_geo_ss) * clamp(light_dir.y * 8.0, 0.0, 1.0) * input.light.y;
-            pom_shadow = mix(1.0, 1.0 - clamp(occ, 0.0, 1.0) * 0.62, ss_gate);
+            height_shadow = mix(1.0, 1.0 - clamp(occ, 0.0, 1.0) * 0.62, ss_gate);
         }
 
         // LabPBR baked crevice AO (blue channel of _n, default 1.0 when absent).
@@ -922,7 +878,7 @@ fn material(input: MaterialInput) -> Surface {
     }
 
     // vanilla's lit colour, in linear light, modulated by LabPBR crevice AO,
-    // POM height self-shadowing, and directional normal-map diffuse tilt.
+    // height self-shadowing, and directional normal-map diffuse tilt.
     let base = albedo_rgb * input.shaded_tint.rgb;
     var bump_diffuse = 1.0;
     if pbr && light_dir.y > 0.02 && input.light.y > 0.02 {
@@ -932,16 +888,11 @@ fn material(input: MaterialInput) -> Surface {
         let sun_w = clamp(light_dir.y * 8.0, 0.0, 1.0) * input.light.y * cov;
         bump_diffuse = mix(1.0, bump_ratio, sun_w * 0.72);
     }
-    var color = base * input.lightmap * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
+    var color = base * input.lightmap * metal_damp * (pbr_ao * height_shadow * bump_diffuse);
 
-    // Underwater terrain shaded by the engine's light alone is torchlit-cave
-    // dark, because the sky channel arrives zeroed (see uw_sky). Paint the
-    // MISSING part of the surface light, in the water's own hue. Self-gating:
-    // in air the proxy equals what the engine already gave, and this adds
-    // nothing; diving in fades the real world back up through the murk.
-    let sky_missing = max(uw_sky(input.position) - input.light.y, 0.0);
-    color += base * sky_missing * vec3<f32>(0.34, 0.50, 0.60)
-           * metal_damp * (pbr_ao * pom_shadow * bump_diffuse);
+    // (0.17.76: the underwater sky-proxy term that painted this in the water's
+    // hue is retired — terrain under water is lit by the engine's channel, as
+    // vanilla paints it.)
 
     // coloured block light: shift the hue of the block-lit part, keep its brightness
     // the light grid is a trilinear 3D sample, eight fetches: skip it where no block
@@ -995,7 +946,8 @@ fn material(input: MaterialInput) -> Surface {
     // frame.wetness after rain stops; zero cost in dry weather.
     if frame.wetness > 0.0 && frame.precipitation != 2u && n_geo.y > 0.9
         && input.light.y > 0.85 && !input.translucent && input.fluid == 0u
-        && cov > 0.9 && input.material != 1u && input.material != 2u && input.material != 3u {
+        && cov > 0.9 && input.material != 1u && input.material != 2u
+        && input.material != 3u && input.material != 6u && input.material != 7u {
         let pw = input.position + frame.camera_position;
         let pn = vnoise(pw.xz * 0.14) * 0.65
                + vnoise(pw.xz * 0.42 + vec2<f32>(11.3, 4.7)) * 0.35;

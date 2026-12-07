@@ -1,7 +1,7 @@
 schema = 1
 id = "halo_look"
 name = "Halo Look"
-version = "0.17.61"
+version = "0.17.76"
 api = "0.2"
 description = "Sun shadows from a shadow map, LabPBR surfaces (F0 metals, sun backlight through translucent foliage, rain-darkened porous materials, optional height relief), spectral water with absorption and foam, coloured block light, wind on leaves and plants, sun and moon shafts, aurora and lightning, ground fog, bloom, film grain, and an ACES filmic curve. Heavy sampling at half and quarter resolution. No ray tracing."
 authors = ["Artemis"]
@@ -27,7 +27,7 @@ name = "Surface light"
 reads = ["wave_clock"]
 
 [displacement]
-distance = 12.0
+distance = 20.0
 cells = 32
 option = "surface_geometry"
 
@@ -40,11 +40,10 @@ distance_option = "shadow_distance"
 
 # The pack took over fog (0.17.36): the engine stops mixing vanilla's fog over
 # the stages we shade and gives every stage vanilla_fog() instead. material.wgsl's
-# fogged() reproduces vanilla's law verbatim above the surface and replaces it
-# underwater with a murk-scaled distance haze into the biome's own water-fog
-# blue (the vanilla look, restored by owner order 0.17.51) — and a CEILING, not
-# a wall: the haze approaches it exponentially and a floor of the world (25% gin
-# / 18% default / 5% pea soup) is always visible.
+# fogged() reproduces vanilla's law verbatim everywhere, above the surface and
+# under it — the pack's own underwater haze law and uw_sky daylight proxy were
+# retired at owner order 0.17.76 (complexity without visual gain, and the
+# haze ceiling amplified the engine's water-vision brightening into a wet glow).
 [frame]
 fog = "pack"
 
@@ -61,12 +60,33 @@ option = "reflections"
 # suppresses the mirror weight where froth lives. All fragment-stage algebra.
 scale = 0.1875
 
-# Sprite classes for the vertex stage's wind. Ids come to VertexInput.material;
-# sprites that match nothing are 0 and move untouched. Names are atlas sprite
-# paths, and a wrong name costs nothing: it just never matches, never waves.
+# Sprite classes by id. Ids come to VertexInput.material and
+# MaterialInput.material; sprites that match nothing are 0 and move untouched.
+# Every consumer whitelists its own ids (wind knows 1-3, 6, 7; never key on
+# nonzero). Names are atlas sprite paths, and a wrong name costs nothing: it
+# just never matches. Matching is FIRST-match: the two-block plant halves
+# (6 tops, 7 bottoms) are listed before the id-2 wildcards that also cover
+# their sprites.
 [[materials]]
 id = 1
 sprites = ["block/*_leaves", "block/azalea_leaves*", "block/spore_blossom"]
+
+# Two-block plants split per block part (vanilla gives every half its own
+# sprite; sunflower heads draw on three, all upper-only). vertex.wgsl roots
+# a whole blade once across both halves instead of self-rooting each sprite
+# (which sheared open the joint line).
+[[materials]]
+id = 6
+sprites = ["block/tall_grass_top", "block/large_fern_top", "block/lilac_top",
+           "block/peony_top", "block/rose_bush_top", "block/sunflower_top",
+           "block/sunflower_front", "block/sunflower_back",
+           "block/tall_seagrass_top", "block/pitcher_crop_top*"]
+
+[[materials]]
+id = 7
+sprites = ["block/tall_grass_bottom", "block/large_fern_bottom", "block/lilac_bottom",
+           "block/peony_bottom", "block/rose_bush_bottom", "block/sunflower_bottom",
+           "block/tall_seagrass_bottom", "block/pitcher_crop_bottom*"]
 
 [[materials]]
 id = 2
@@ -85,6 +105,14 @@ sprites = ["block/short_grass", "block/fern", "block/large_fern_*",
 [[materials]]
 id = 3
 sprites = ["block/vine*", "block/*vines*", "block/twisting_vines*", "block/weeping_vines*"]
+
+# Grass-block sides: displacement() inverts relief for this id so the base
+# recedes under its coplanar grass_block_side_overlay fringe instead of
+# outrunning or z-fighting it (measured against SPBR 22.6; see the comment
+# at material.wgsl's displacement).
+[[materials]]
+id = 5
+sprites = ["block/grass_block_side"]
 
 # Nether-hosted ores and debris FIRST, at an inert id: measured at the 0.16.39
 # review, the chroma gate carries a mean weight of 0.45 on these faces and
@@ -283,17 +311,17 @@ step = 0.1
 [[options]]
 id = "surface_geometry"
 name = "Surface geometry"
-description = "Redraw nearby block faces as grids so a texture pack's heights become real geometry. Costs the terrain's MSAA and a second terrain pass, and SPBR's heights are subtle, so the default is off. Relief strength is the slider below."
+description = "THE RELIEF FEATURE: near block faces redraw as grids so a texture pack's heights become real geometry, and the heights drive height self-shadowing past the grid. Off means OFF - no grid, no height shadow, honest flat shading. Costs a second terrain pass; taken-over faces skip the flat path's per-pixel pipeline. Known defect: a band of fringe dropout near the grid's outer edge (about 16-17 blocks at the shipped distance) on sprites that pair a base with a coplanar cutout overlay, grass sides chiefly - the recession fades to zero at the grid edge and the base's brown rows briefly win the depth tie (engine pairing gap; see README). Relief strength is the slider below."
 type = "bool"
 default = false
 
 [[options]]
 id = "pbr_relief"
 name = "Surface relief"
-description = "How deep a texture pack's heights carve block faces near you. Drives Steep POM and height self-shadowing through a 20-to-30-block fade, and sets 3D mesh depth when Surface geometry is on. Floor is 0.05 so the displacement grid never z-fights."
+description = "How deep a texture pack's heights carve block faces near you. Only active while Surface geometry is on - it sets 3D mesh depth and drives height self-shadowing past the grid, through a 20-to-30-block fade. With Surface geometry off nothing relief-related runs, at any value of this."
 type = "float"
 default = 0.25
-min = 0.05
+min = 0.0
 max = 0.30
 step = 0.01
 

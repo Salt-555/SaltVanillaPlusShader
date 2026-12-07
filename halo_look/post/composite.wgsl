@@ -27,7 +27,14 @@ override moon_shafts: f32 = 0.7;
 // into 4 loads (4 fetches) that they SHARE.
 fn scene_at(p: vec2<i32>) -> vec3<f32> {
     let dims = vec2<i32>(frame.resolution);
-    return textureLoad(scene_color, clamp(p, vec2<i32>(0, 0), dims - vec2<i32>(1, 1)), 0).rgb;
+    let v = textureLoad(scene_color, clamp(p, vec2<i32>(0, 0), dims - vec2<i32>(1, 1)), 0).rgb;
+    // Same band as the inlet: a NaN neighbour must not wash into clarity's
+    // high-pass or edge smoothing one pixel further per pass.
+    if !(v.r >= 0.0 && v.r <= 100000.0 && v.g >= 0.0 &&
+         v.g <= 100000.0 && v.b >= 0.0 && v.b <= 100000.0) {
+        return vec3<f32>(0.0);
+    }
+    return v;
 }
 
 // Not FXAA 3.11. min/max luma over the shared cross is an edge test that does not care
@@ -59,7 +66,18 @@ fn smooth_edges(uv: vec2<f32>, c: vec3<f32>, cn: vec3<f32>, cs: vec3<f32>,
 }
 
 fn post(input: PostInput) -> vec4<f32> {
-    let raw_c = input.color.rgb;
+    var raw_c = input.color.rgb;
+    // Band-reject non-finite scene pixels AT THE COMPOSITE INLET. The bloom's
+    // bright pass already starves the blur (that gate's Bevy #26335 comment
+    // carries the lineage); this is the DIRECT-color leg: a NaN arriving here
+    // otherwise rides clarity's high-pass (raw_c at the detail term) and the
+    // tonemap as a white stain wherever a face crosses the eye plane. NaN
+    // fails every comparison, so a per-channel magnitude band lands it on
+    // black: one dead pixel instead of a flash.
+    if !(raw_c.r >= 0.0 && raw_c.r <= 100000.0 && raw_c.g >= 0.0 &&
+         raw_c.g <= 100000.0 && raw_c.b >= 0.0 && raw_c.b <= 100000.0) {
+        raw_c = vec3<f32>(0.0);
+    }
     var c = raw_c;
     // Fetch the cross once, and only when a feature that reads it is on.
     let ctr = vec2<i32>(input.uv * frame.resolution);
