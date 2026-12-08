@@ -1,9 +1,9 @@
 schema = 1
 id = "halo_look"
 name = "Halo Look"
-version = "0.17.78"
+version = "0.17.79"
 api = "0.2"
-description = "Sun shadows from a shadow map, LabPBR surfaces (F0 metals, sun backlight through translucent foliage, rain-darkened porous materials, optional height relief), spectral water with absorption and foam, coloured block light, wind on leaves and plants, sun and moon shafts, aurora and lightning, ground fog, bloom, film grain, and an ACES or AgX filmic curve. Heavy sampling at half and quarter resolution. No ray tracing."
+description = "Sun shadows from a shadow map, LabPBR surfaces (F0 metals, sun backlight through translucent foliage, rain-darkened porous materials, optional height relief), spectral water with absorption and foam, coloured block light, wind on leaves and plants, sun and moon shafts, aurora and lightning, ground fog, a night-dread grade that closes the frame in after dark, bloom, film grain, and an ACES or AgX filmic curve. Heavy sampling at half and quarter resolution. No ray tracing."
 authors = ["Artemis"]
 license = "MIT"
 shared = ["common.wgsl"]
@@ -532,6 +532,16 @@ max = 1.0
 step = 0.05
 
 [[options]]
+id = "night_dread"
+name = "Night dread"
+description = "How hard the night leans in. Past ~24 blocks the distance dissolves into a cold void, unlit ground sinks toward black while lamplight keeps its warmth, the vignette closes in, grain and a hair of edge chromatic fringing ride the screen, the whole frame breathes a few percent dark on a slow irregular swell, and ore veins smolder like dying embers instead of sitting still. 0 is the calm night; the day is untouched at any value. One slider drives the material stage's embers and the composite's air, lens, grade and breath."
+type = "float"
+default = 0.8
+min = 0.0
+max = 1.0
+step = 0.05
+
+[[options]]
 id = "ground_fog"
 name = "Ground fog"
 description = "Mist pools below the fog line and drapes across low ground, silvered where it faces the moon. Deepens at night."
@@ -644,7 +654,7 @@ items = ["shadows", "shadow_resolution", "shadow_distance", "shadow_softness", "
 id = "colour"
 name = "Colour"
 description = "Bloom, grade, clarity, edges and the sky."
-items = ["bloom", "tonemap_curve", "saturation", "warmth", "clarity", "vignette", "film_grain", "edge_smooth", "sky_haze", "stars", "aurora", "moon_halo", "night_grade"]
+items = ["bloom", "tonemap_curve", "saturation", "warmth", "clarity", "vignette", "film_grain", "edge_smooth", "sky_haze", "stars", "aurora", "moon_halo", "night_grade", "night_dread"]
 
 [[pages]]
 id = "world"

@@ -8,6 +8,9 @@ override edge_smooth: f32 = 1.0;
 override clarity: f32 = 0.25;
 override film_grain: f32 = 0.35;
 override night_grade: f32 = 0.6;
+// Night dread master (0.17.79): declared here and in material.wgsl -- one
+// option, two stages, the sky_haze pattern. Default matches the manifest.
+override night_dread: f32 = 0.8;
 override ground_fog: f32 = 0.45;
 override fog_line: f32 = 100.0;
 override aerial_haze: f32 = 0.25;
@@ -86,6 +89,38 @@ fn post(input: PostInput) -> vec4<f32> {
         raw_c = vec3<f32>(0.0);
     }
     var c = raw_c;
+    // NIGHT DREAD, lens leg: chromatic fringing on the outer frame -- the
+    // radial dispersion a cheap lens does at its edges, the tension-noise
+    // beat every horror post-processing list carries. Two band-rejected taps
+    // of the scene at +-offset along the radius swap R and B in by the edge
+    // weight; green stays put. It runs before the grade and the shade so
+    // everything downstream treats the fringed pixel as one pixel, and it
+    // skips whole by day: one compare against night_dread, one against the
+    // sun, and the inner weight gates the taps off the middle of the frame.
+    if night_dread > 0.001 {
+        let night_ca = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
+        if night_ca > 0.0 {
+            let rad = input.uv - vec2<f32>(0.5);
+            let ca_w = smoothstep(0.28, 0.72, length(rad)) * night_ca * night_dread;
+            if ca_w > 0.004 {
+                // The radius vector carries direction AND magnitude, so no
+                // normalize: expressed in pixels the split is resolution-
+                // independent -- about 2.3 px of radial offset at the corners
+                // on the 0.8 default, 2.8 px at full dread.
+                let off = rad * (4.0 * ca_w) / vec2<f32>(frame.resolution);
+                let r_raw = textureSampleLevel(scene_color, linear_sampler,
+                                               input.uv + off, 0.0).rgb;
+                let b_raw = textureSampleLevel(scene_color, linear_sampler,
+                                               input.uv - off, 0.0).rgb;
+                // The inlet's band law on both taps: a non-finite neighbour
+                // falls back to the centre's own channel, never to black.
+                c.r = mix(c.r, select(c.r, r_raw.r,
+                    r_raw.r >= 0.0 && r_raw.r <= 100000.0), ca_w);
+                c.b = mix(c.b, select(c.b, b_raw.b,
+                    b_raw.b >= 0.0 && b_raw.b <= 100000.0), ca_w);
+            }
+        }
+    }
     // Fetch the cross once, and only when a feature that reads it is on.
     let ctr = vec2<i32>(input.uv * frame.resolution);
     var cn = c;
@@ -340,6 +375,34 @@ fn post(input: PostInput) -> vec4<f32> {
         c = mix(c, aerial_col, haze_a);
     }
 
+    // NIGHT DREAD, air leg: the void fog. Past ~24 blocks the distance stops
+    // being information and dissolves into a cold near-black, deepest at
+    // midnight -- what the horror-lighting research keeps rediscovering is
+    // that darkness HIDES the threat and the imagination supplies it, so the
+    // far ground goes first. The target is darker than the ground fog's veil
+    // (that mist carries scattered light and silver; this one eats it) with a
+    // 10% residual of the pixel's own light so silhouettes never go wholly
+    // flat. Same gates as the other air legs -- overworld, not under water --
+    // and the ground fog's own skylight attenuate: an unlit cave face has no
+    // open air to void over. The near-duplicate surface read is the pack's
+    // forced-duplicate pattern (shared files compile into every stage).
+    if night_dread > 0.001 && has_fpos && fdist > 24.0
+        && frame.dimension == 0 && frame.eye_in == 0u {
+        let night_df = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
+        if night_df > 0.0 {
+            let sky_s = surface_at(ctr);
+            let sky_w = select(
+                smoothstep(0.02, 0.15, clamp(sky_s.data, 0.0, 1.0)),
+                1.0, !sky_s.present);
+            if sky_w > 0.0 {
+                let df = night_df * night_dread
+                       * (1.0 - exp(-(fdist - 24.0) * 0.020)) * sky_w;
+                c = mix(c, vec3<f32>(0.008, 0.011, 0.020) + c * 0.10,
+                        clamp(df, 0.0, 0.88));
+            }
+        }
+    }
+
     if warmth > 0.0 {
         let sun = frame.sun_direction;
         let low = 1.0 - clamp(abs(sun.y) * 2.5, 0.0, 1.0);
@@ -354,13 +417,22 @@ fn post(input: PostInput) -> vec4<f32> {
     // Night grade: the moon is cold, the lamp is not. Only the unlit end of the
     // range tips teal; anything already warm (hearth, glowstone, torchlit wall)
     // keeps its colour, which is exactly the contrast a night scene lives on.
-    if night_grade > 0.0 {
+    // NIGHT DREAD adds the other half of that law: the unlit end also SINKS,
+    // toward a teal-black, so lamplight and ore read as safe pools in a
+    // darkening field -- light shows safety, shadow hides the threat. With
+    // dread at 0 the mix below is the settled night grade bit for bit.
+    if night_grade > 0.0 || night_dread > 0.001 {
         let night = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
         if night > 0.0 {
             let shad = 1.0 - smoothstep(0.015, 0.16, grey);
-            c = mix(c, c * vec3<f32>(0.74, 0.94, 1.16)
-                   + vec3<f32>(0.003, 0.007, 0.012),
-                night * night_grade * shad * 0.5);
+            if night_grade > 0.0 {
+                c = mix(c, c * vec3<f32>(0.74, 0.94, 1.16)
+                       + vec3<f32>(0.003, 0.007, 0.012),
+                    night * night_grade * shad * 0.5);
+            }
+            if night_dread > 0.001 {
+                c *= 1.0 - night * night_dread * shad * 0.30;
+            }
         }
     }
 
@@ -384,17 +456,50 @@ fn post(input: PostInput) -> vec4<f32> {
         // smoothstep clamps to 0 inside a 0.42-radius ellipse (~55% of the
         // frame), and at v == 0 the body below is the exact identity.
         if v > 0.0 {
-            c *= 1.0 - v * 0.24;
+            // NIGHT DREAD: the frame closes in at night -- peripheral
+            // suppression is the cheapest claustrophobia there is. 0.24 is
+            // the settled strength; dread adds up to 0.16 on top at a
+            // full-dread midnight, and the cold edge tint stays as it was.
+            var night_v = 0.0;
+            if night_dread > 0.001 {
+                night_v = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
+            }
+            c *= 1.0 - v * (0.24 + 0.16 * night_v * night_dread);
             // the darkened edge runs a hair cold: reads as lens glass, not as dirt on a screen
             c = mix(c, vec3<f32>(luma(c)) * vec3<f32>(0.90, 0.95, 1.12), v * 0.30);
         }
     }
 
+    // NIGHT DREAD, breath leg: the whole frame dims a few percent on a slow,
+    // irregular swell -- two sines at incommensurate rates (22 s and 56 s) so
+    // the pattern never settles into a beat the eye can lock onto. The
+    // "gradual dimming that makes players question their perception" beat
+    // from the horror-lighting literature. It rides tm (wave_clock[29u], the
+    // monotonic law): frame.time would teleport the phase at the hourly wrap.
+    // By day the outer gate holds and the frame is untouched.
+    if night_dread > 0.001 {
+        let night_p = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
+        if night_p > 0.0 {
+            let tm = wave_clock[29u];
+            let swell = 0.5 + 0.5 * sin(tm * 0.285)
+                      * (0.6 + 0.4 * sin(tm * 0.113 + 1.7));
+            c *= 1.0 - 0.045 * night_p * night_dread * clamp(swell, 0.0, 1.0);
+        }
+    }
+
     // Film grain: re-rolls at twelve steps a second (a film shutter's cadence, not a
     // television's), weighted into the shadows where real film grain actually lives.
+    // NIGHT DREAD scales the amount up to 2.2x at a full-dread midnight: grain is
+    // tension and tension lives in the dark, stacked on the shadow weighting that
+    // was already there. By day g_amp is exactly 1.0 and the add is unchanged.
     if film_grain > 0.0 {
         let g = unit(h21(u32(ctr.x) ^ (u32(frame.time * 12.0) * 2654435761u), u32(ctr.y) + 0x517C1u));
-        c += (g - 0.5) * film_grain * 0.018 * (0.4 + 0.6 * (1.0 - clamp(grey * 1.6, 0.0, 1.0)));
+        var g_amp = 1.0;
+        if night_dread > 0.001 {
+            g_amp += 1.2 * clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0) * night_dread;
+        }
+        c += (g - 0.5) * film_grain * 0.018 * g_amp
+             * (0.4 + 0.6 * (1.0 - clamp(grey * 1.6, 0.0, 1.0)));
     }
     return vec4<f32>(max(c, vec3<f32>(0.0)), 1.0);
 }

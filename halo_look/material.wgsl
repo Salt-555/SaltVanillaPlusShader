@@ -29,6 +29,9 @@ override shadows: bool = true;
 // terrain's, on the same taps — one switch for one perceptual property.
 override shadow_softness: f32 = 0.0;
 override ore_glow: f32 = 0.5;
+// Night dread master (0.17.79): declared here and in post/composite.wgsl --
+// one option, two stages, the sky_haze pattern. Default matches the manifest.
+override night_dread: f32 = 0.8;
 
 // The ripple layers' two fixed bearings off the live heading, as exact f32 angle constants
 // for the addition formulas in the water branch (cos(h+0.35), sin(h+0.35), cos(h-0.55),
@@ -1101,7 +1104,28 @@ fn material(input: MaterialInput) -> Surface {
         let lit = input.albedo.rgb;
         let fleck = smoothstep(0.05, 0.25,
             max(lit.r, max(lit.g, lit.b)) - min(lit.r, min(lit.g, lit.b)));
-        color += lit * max(ore_glow * fleck - emission_map * 0.5, 0.0);
+        // NIGHT DREAD, ember leg: at night the veins stop sitting still and
+        // smolder -- a slow per-block breath, phase-diverse by the block's
+        // world cell so a vein never pulses in unison. Horror lighting's
+        // "failing light suggests something is wrong" beat, on the pack's
+        // own emissive. The phase rides tm (wave_clock[29u], the header law
+        // at the top of this file): frame.time would reroll every phase at
+        // the hourly wrap. World position is camera-relative plus the
+        // camera (the pack-wide law the water branch carries), so the phase
+        // stays pinned to the block while the player walks. By day, or at
+        // dread 0, glow_amp is exactly 1.0 and the add below is the settled
+        // law bit for bit.
+        var glow_amp = 1.0;
+        if night_dread > 0.001 {
+            let night_o = clamp(-frame.sun_direction.y * 2.0, 0.0, 1.0);
+            if night_o > 0.0 {
+                let cell = vec3<u32>(vec3<i32>(floor(input.position + frame.camera_position)));
+                let ph = unit(h31(cell)) * 6.2831853;
+                glow_amp = 1.0 - 0.65 * night_o * night_dread
+                         * (0.5 + 0.5 * sin(wave_clock[29u] * 0.42 + ph));
+            }
+        }
+        color += lit * max(ore_glow * fleck * glow_amp - emission_map * 0.5, 0.0);
     }
 
     if !input.translucent {

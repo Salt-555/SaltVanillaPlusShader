@@ -1,4 +1,4 @@
-# Halo Look 0.17.78
+# Halo Look 0.17.79
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -127,13 +127,14 @@ depth-keyed pattern would seam at every chunk edge.
 ## Options
 
 Options > Video Settings > Shaders > Shader Packs > Halo Look. A main page plus four
-sub-pages, listing all 40 options as the menu actually files them:
+sub-pages, listing all 41 options as the menu actually files them:
 
 **Light and shadow** (12): `shadows`, `shadow_resolution`, `shadow_distance`,
 `shadow_softness`, `contact_ao`, `god_rays`, `moon_shafts`, `specular`, `sss_back`,
 `surface_geometry`, `pbr_relief`, `ore_glow`.
-**Colour** (13): `bloom`, `tonemap_curve`, `saturation`, `warmth`, `clarity`, `vignette`,
-`film_grain`, `edge_smooth`, `sky_haze`, `stars`, `aurora`, `moon_halo`, `night_grade`.
+**Colour** (14): `bloom`, `tonemap_curve`, `saturation`, `warmth`, `clarity`, `vignette`,
+`film_grain`, `edge_smooth`, `sky_haze`, `stars`, `aurora`, `moon_halo`, `night_grade`,
+`night_dread`.
 **Wind** (5): `wave_strength`, `storm`, `ground_fog`, `fog_line`, `aerial_haze`.
 **Water and lamps** (10): `reflections`, `water_waves`, `wave_bend`,
 `reflection_distort`, `refraction`, `water_murk`, `water_foam`, `sparkle`,
