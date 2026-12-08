@@ -826,7 +826,8 @@ fn material(input: MaterialInput) -> Surface {
         let solid_relief = !input.translucent && input.fluid == 0u && cov > 0.9
                            && input.material != 1u && input.material != 2u
                            && input.material != 3u && input.material != 5u
-                           && input.material != 6u && input.material != 7u;
+                           && input.material != 6u && input.material != 7u
+                           && input.material != 10u;
         // Owner's design rule (0.17.71): Surface geometry is THE RELIEF
         // FEATURE toggle - off means OFF for the whole family, height
         // self-shadow included. Every [[options]] entry sets the same-named
@@ -963,7 +964,8 @@ fn material(input: MaterialInput) -> Surface {
     if frame.wetness > 0.0 && frame.precipitation != 2u && n_geo.y > 0.9
         && input.light.y > 0.85 && !input.translucent && input.fluid == 0u
         && cov > 0.9 && input.material != 1u && input.material != 2u
-        && input.material != 3u && input.material != 6u && input.material != 7u {
+        && input.material != 3u && input.material != 6u && input.material != 7u
+        && input.material != 10u {
         let pw = input.position + frame.camera_position;
         let pn = vnoise(pw.xz * 0.14) * 0.65
                + vnoise(pw.xz * 0.42 + vec2<f32>(11.3, 4.7)) * 0.35;

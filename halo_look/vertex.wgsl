@@ -1,9 +1,11 @@
 // Wind. Plants bend about their root; two-block plants ride ONE beam curve split
-// across their block parts (ids 6 top / 7 bottom - see below). Leaves sway as
-// whole blocks. The manifest's [[materials]] map sprites to ids, and only the
-// wind ids animate (1 leaves, 2 one-block plants, 3 vines, 6 two-block tops,
-// 7 two-block bottoms): every other id, including solid-block ids added for
-// other stages (the ore glow's 8, the inert nether's 9, grass sides' 5),
+// across their block parts (ids 6 top / 7 bottom - see below). Stacked stalks
+// (id 10, sugar cane) sway as rigid columns: one sprite repeated up a stack
+// cannot take a per-part beam. Leaves sway as whole blocks. The manifest's
+// [[materials]] map sprites to ids, and only the wind ids animate (1 leaves,
+// 2 one-block plants, 3 vines, 6 two-block tops, 7 two-block bottoms, 10
+// stacked stalks): every other id, including solid-block ids added for other
+// stages (the ore glow's 8, the inert nether's 9, grass sides' 5),
 // returns untouched. Wind must never key on "nonzero" - it would wave solid
 // blocks. The field is world-anchored (camera_position added) so gusts do not
 // swim with the camera.
@@ -14,6 +16,7 @@ const PLANT: u32 = 2u;
 const VINE: u32 = 3u;
 const PLANT_TOP: u32 = 6u;
 const PLANT_BASE: u32 = 7u;
+const STACK: u32 = 10u;
 
 fn vertex(input: VertexInput) -> vec3<f32> {
     if wave_strength <= 0.001 {
@@ -21,7 +24,7 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     }
     let kind = input.material;
     if kind != LEAVES && kind != PLANT && kind != VINE
-        && kind != PLANT_TOP && kind != PLANT_BASE {
+        && kind != PLANT_TOP && kind != PLANT_BASE && kind != STACK {
         // No table entry, or a solid-block id: the wind knows only leaves,
         // plants and vines. The pass-through is also the skip.
         return input.position;
@@ -58,6 +61,17 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     } else if kind == PLANT_TOP {
         amp = 0.085;
         anchor = pow(0.5 + 0.5 * f, 1.6);
+    } else if kind == STACK {
+        // Sugar cane stacks: every member of the column draws the SAME
+        // sprite at the SAME id, so ids 6/7's whole-blade beam cannot span
+        // the block parts. Per-block self-root pinned each member's bottom
+        // while its top swayed at full amplitude - a hard shear across the
+        // joint line, torn open on 2+ stacks (reported 0.17.79). The field
+        // is xz-only, so a rigid column (anchor 1, the leaves' law) moves
+        // every member identically and a seam can never open. Lateral only:
+        // planty stays false, so no dy pump.
+        amp = 0.085;
+        anchor = 1.0;
     } else if kind == VINE {
         amp = 0.045;
         // Climers root at the bottom, droppers (weeping) at the top; split the difference

@@ -1,4 +1,4 @@
-# Halo Look 0.17.79
+# Halo Look 0.17.80
 
 A Horizon shader pack (shader API 0.2, WGSL) for the Strix Halo APU. No ray tracing: the
 shadow is a shadow map, the water mirror is a planar reflection, everything else is
@@ -13,7 +13,7 @@ Written against `docs/shaders.md` and
 | Stage | File | What it does |
 |---|---|---|
 | `[sky]` | `sky.wgsl` | vanilla's sky plus horizon scatter at a low sun, a deeper zenith, greyer in rain, stars and aurora at night |
-| `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]`; two-block plants ride one beam curve split across their half-sprites (ids 7/6) so the joint never shears |
+| `[vertex]` | `vertex.wgsl` | wind: sways the leaf, plant and vine sprite classes the manifest maps in `[[materials]]`; two-block plants ride one beam curve split across their half-sprites (ids 7/6) so the joint never shears; stacked stalks (id 10, sugar cane) sway as rigid columns so the block-part joints never tear |
 | `[weather]` | `weather.wgsl` | rain and snow streaks: sky-tinted, sun/moon-backlit, torch-warmed, brightening with the sky shell's lightning |
 | `[displacement]` | manifest + `material.wgsl` | SPBR height grid near the camera: the engine remeshes the face, `displacement()` supplies per-texel depth; gated by the Surface geometry option |
 | `[material]` | `material.wgsl` | LabPBR normals and specular, coloured block light, and water: a traveling dispersive swell with breathing modulation (hand-unrolled, frame-constant terms read from the wave clock), scrolled ripple maps, the vanilla flow-boil overlay close in, depth absorption, foam, planar mirror, distance-scaled glitter |
